@@ -16,7 +16,7 @@ public:
 	/** choice: 0 primary button, 1 secondary button (or Circle). */
 	typedef void (*ResultCallback)(int32_t choice, void *userdata);
 
-	NoticeMenu(paf::ui::Widget *parentRoot, uint32_t title, uint32_t message, uint32_t primary, uint32_t secondary, ResultCallback cb, void *userdata);
+	NoticeMenu(paf::ui::Widget *parentRoot, uint32_t title, uint32_t message, uint32_t primary, uint32_t secondary, ResultCallback cb, void *userdata, const wchar_t *customMessage = NULL);
 	~NoticeMenu();
 
 private:

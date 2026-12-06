@@ -783,7 +783,11 @@ void BrowserMenu::UpdateBackground()
 				paf::string pattern;
 				common::Utf16ToUtf8(g_appPlugin->GetString(msg_self_installed_version), &pattern);
 				text += ToWide(common::FormatString(pattern.c_str(), running.version[0] ? running.version : "?", running.build[0] ? running.build : "-"));
-				dialog::OpenOk(g_appPlugin, g_appPlugin->GetString(msg_self_update_title), text.c_str());
+				// Keep the one-shot startup receipt inside our PAF page stack.
+				// Do not open a system common dialog while Shell's native updater
+				// is finishing its launch/install transition.
+				new NoticeMenu(m_root, msg_self_update_title, message, msg_ok, 0,
+					NULL, NULL, text.c_str());
 				return;
 			}
 		}

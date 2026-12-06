@@ -14,15 +14,15 @@ spec.loader.exec_module(feed)
 vpk = root / "build/FileManager.vpk"
 with tempfile.TemporaryDirectory(dir=root / "build") as folder:
     folder = pathlib.Path(folder)
-    name = feed.generate(vpk, "v1.02-test-20261206", folder)
+    name = feed.generate(vpk, "v1.03-test-20261206", folder)
     xml = ET.parse(folder / "FILEMGR01-ver.xml").getroot()
     package = xml.find("tag/package")
     data = vpk.read_bytes()
     assert xml.attrib["titleid"] == "FILEMGR01"
-    assert package.attrib["version"] == "01.02"
+    assert package.attrib["version"] == "01.03"
     assert int(package.attrib["size"]) == len(data)
     assert package.attrib["sha1sum"] == hashlib.sha1(data).hexdigest()
-    assert package.attrib["url"].endswith("/v1.02-test-20261206/" + name)
+    assert package.attrib["url"].endswith("/v1.03-test-20261206/" + name)
     assert package.attrib["content_id"] == feed.CONTENT_ID
     for bad in ("../latest", "v1?bad", "latest"):
         try:
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(dir=root / "build") as folder:
                         payload = payload.replace(before, after)
                     target.writestr(copy.copy(entry), payload)
             try:
-                feed.generate(changed, "v1.02-test-20261206", folder)
+                feed.generate(changed, "v1.03-test-20261206", folder)
             except ValueError:
                 pass
             else:

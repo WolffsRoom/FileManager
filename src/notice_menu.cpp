@@ -22,7 +22,7 @@ namespace {
 	}
 }
 
-NoticeMenu::NoticeMenu(ui::Widget *parentRoot, uint32_t title, uint32_t message, uint32_t primary, uint32_t secondary, ResultCallback cb, void *userdata) :
+NoticeMenu::NoticeMenu(ui::Widget *parentRoot, uint32_t title, uint32_t message, uint32_t primary, uint32_t secondary, ResultCallback cb, void *userdata, const wchar_t *customMessage) :
 	m_parentRoot(parentRoot), m_cb(cb), m_userdata(userdata), m_choice(1)
 {
 	Plugin::PageOpenParam openParam;
@@ -32,7 +32,10 @@ NoticeMenu::NoticeMenu(ui::Widget *parentRoot, uint32_t title, uint32_t message,
 	m_parentRoot->SetActivate(false);
 
 	SetString(m_root->FindChild(text_title_page_notice), title);
-	SetString(m_root->FindChild(text_message_page_notice), message);
+	if (customMessage)
+		m_root->FindChild(text_message_page_notice)->SetString(paf::wstring(customMessage));
+	else
+		SetString(m_root->FindChild(text_message_page_notice), message);
 
 	ui::Widget *first = m_root->FindChild(button_primary_page_notice);
 	ui::Widget *second = m_root->FindChild(button_secondary_page_notice);

@@ -24,10 +24,16 @@ alone does not publish a newer installable version.
   VPK operations. The native release updater uses its own title-scoped queue.
 
 Both Shell components require retail firmware **3.65** and a restart after
-installation/replacement. FMLiveArea checks the exact Shell NID and that its
-read-only controller slot belongs to a mapped module segment before hooking.
+installation/replacement. FMLiveArea checks the exact Shell NID. Before reading
+its controller it asks the kernel whether the whole address range is readable;
+membership in the loader's ELF segments is not required. An unavailable
+controller does not prevent registration of the per-title search URL.
 It leaves all other titles and URIs unchanged. The update service's patched
 LiveArea prologue is intentionally not used as a second signature check.
+
+The bridge restores the per-title search/reload entries when a native LiveArea
+refresh replaces them. File Manager displays its local self-update receipt on
+its own PAF notice page, without opening a system common dialog during launch.
 
 Do not combine VitaHomebrewUpdate with VitaDB Downloader's `vdb_daemon.suprx`;
 this is an upstream documented incompatibility. The installer refuses that
@@ -40,12 +46,12 @@ combination and preserves `ur0:tai/config.txt` before changing it.
 2. Build the VPK and run:
 
    ```sh
-   python3 tools/make_livearea_feed.py build/FileManager.vpk v1.02-test-YYYYMMDD
+   python3 tools/make_livearea_feed.py build/FileManager.vpk v1.03-test-YYYYMMDD
    ```
 
 3. Commit the code and generated feed to `test`. Publish a prerelease pointing
    to that commit, with the exact VPK named
-   `FILEMGR01-01.02-FileManager.vpk`, plus both generated XML files.
+   `FILEMGR01-01.03-FileManager.vpk`, plus both generated XML files.
 4. Verify the public raw feed, release asset size/hash and the installed title's
    version. Never rebuild or alter the asset after generating the feed.
 

@@ -6,6 +6,7 @@
 #include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/clib.h>
+#include <psp2/kernel/sysmem.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <taihen.h>
@@ -42,10 +43,19 @@ static void trace(const char *event,int result) {
     if(n>0 && n<(int)sizeof(line))sceIoWrite(file,line,n);
     sceIoClose(file);
 }
+static int readable_range(uintptr_t address,size_t bytes) {
+    SceKernelMemBlockInfo info={0};info.size=sizeof(info);
+    if(!bytes || sceKernelGetMemBlockInfoByAddr((void *)address,&info)<0 ||
+       !(info.access&SCE_KERNEL_MEMORY_ACCESS_R))return 0;
+    uintptr_t base=(uintptr_t)info.mappedBase;
+    return address>=base && bytes<=info.mappedSize && address-base<=info.mappedSize-bytes;
+}
 static int our_livearea(void) {
     if(!shell_base)return 0;
+    if(!readable_range(shell_base+CONTROLLER_SLOT,sizeof(uintptr_t)))return 0;
     const uintptr_t object=*(const volatile uintptr_t *)(shell_base+CONTROLLER_SLOT);
-    if(object<0x80000000u || object>0xfffff000u)return 0;
+    if(object<0x80000000u || object>0xfffff000u ||
+       !readable_range(object,CONTROLLER_TITLE+sizeof(FM_TITLE)-1))return 0;
     const volatile unsigned char *title=(const volatile unsigned char *)(object+CONTROLLER_TITLE);
     for(unsigned i=0;i<sizeof(FM_TITLE)-1;++i)if(title[i]!=(unsigned char)FM_TITLE[i])return 0;
     return 1;
@@ -70,18 +80,28 @@ static int configure_buttons(void) {
     result=set(NULL,&title,&refresh);trace("configure-refresh",result);
     return result;
 }
+static int buttons_present(void) {
+    typedef int (*HasEntry)(void *,const LsdbString *,int32_t);
+    HasEntry exists=NULL;
+    if(taiGetModuleExportFunc("SceLsdb",0x6bc25e17u,0x95ef7c51u,(uintptr_t *)&exists)<0 || !exists)return 0;
+    const LsdbString title={(char *)FM_TITLE,sizeof(FM_TITLE)-1,0};
+    return exists(NULL,&title,2)==1 && exists(NULL,&title,6)==1;
+}
 static int configure_thread(SceSize size,void *args) {
     (void)size;(void)args;
     // App promotion replaces the LiveArea records. Register again only when
     // param.sfo changes; never write the database continuously or on the UI thread.
     SceIoStat previous;
-    int configured=0;
+    int configured=0,last_result=0x7fffffff;
+    trace("worker-start",0);
     while(running) {
         SceIoStat info;
         if(sceIoGetstat("ux0:app/" FM_TITLE "/sce_sys/param.sfo",&info)>=0 &&
-           (!configured || info.st_size!=previous.st_size ||
+           (!configured || !buttons_present() || info.st_size!=previous.st_size ||
             sceClibMemcmp(&info.st_mtime,&previous.st_mtime,sizeof(info.st_mtime)))) {
-            if(configure_buttons()>=0) {
+            int result=configure_buttons();
+            if(result!=last_result){trace("configure-result",result);last_result=result;}
+            if(result>=0) {
                 previous.st_size=info.st_size;
                 sceClibMemcpy(&previous.st_mtime,&info.st_mtime,sizeof(info.st_mtime));
                 configured=1;
@@ -107,15 +127,9 @@ int module_start(SceSize size,void *args) {
     shell_base=(uintptr_t)info.segments[0].vaddr;
     // The update service legitimately hooks the LiveArea routine before this
     // module starts. Its patched prologue cannot serve as our firmware guard.
-    // Check the exact retail module NID and that our read-only slot is mapped.
-    const uintptr_t slot=shell_base+CONTROLLER_SLOT;
-    int mapped=0;
-    for(unsigned i=0;i<sizeof(info.segments)/sizeof(info.segments[0]);++i) {
-        uintptr_t start=(uintptr_t)info.segments[i].vaddr;
-        if(info.segments[i].memsz>=sizeof(uintptr_t) && slot>=start &&
-           slot-start<=info.segments[i].memsz-sizeof(uintptr_t))mapped=1;
-    }
-    if(!mapped){trace("controller-slot-unmapped",-1);return SCE_KERNEL_START_FAILED;}
+    // The controller can reside outside the loader's recorded ELF segments.
+    // Validate actual readable memory at use time, not ELF segment membership.
+    trace("controller-slot-readable",readable_range(shell_base+CONTROLLER_SLOT,sizeof(uintptr_t)));
     launch_hook=taiHookFunctionImport(&launch_ref,"SceShell",0xa6605d6fu,0x003c634fu,launch_uri);
     trace("search-uri-hook",launch_hook);
     if(launch_hook<0)return SCE_KERNEL_START_FAILED;
