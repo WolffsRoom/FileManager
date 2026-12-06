@@ -24,8 +24,10 @@ alone does not publish a newer installable version.
   VPK operations. The native release updater uses its own title-scoped queue.
 
 Both Shell components require retail firmware **3.65** and a restart after
-installation/replacement. FMLiveArea checks the Shell NID and controller
-signature before hooking. It leaves all other titles and URIs unchanged.
+installation/replacement. FMLiveArea checks the exact Shell NID and that its
+read-only controller slot belongs to a mapped module segment before hooking.
+It leaves all other titles and URIs unchanged. The update service's patched
+LiveArea prologue is intentionally not used as a second signature check.
 
 Do not combine VitaHomebrewUpdate with VitaDB Downloader's `vdb_daemon.suprx`;
 this is an upstream documented incompatibility. The installer refuses that

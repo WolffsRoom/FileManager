@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <titlepatch status="alive" titleid="FILEMGR01">
   <tag name="FILEMGR01_T0" signoff="true">
-    <package version="01.02" size="4006273" sha1sum="3b8ba8e71551df495064826c398309484ab3f8ad" url="https://github.com/WolffsRoom/FileManager/releases/download/v1.02-test-20261206/FILEMGR01-01.02-FileManager.vpk" psp2_system_ver="56623104" content_id="EP9000-FILEMGR01_00-0000000000000000">
+    <package version="01.02" size="4006455" sha1sum="742aee359fd68b4959eef61348772d78dd09e4b8" url="https://github.com/WolffsRoom/FileManager/releases/download/v1.02-test-20261206/FILEMGR01-01.02-FileManager.vpk" psp2_system_ver="56623104" content_id="EP9000-FILEMGR01_00-0000000000000000">
       <paramsfo>
         <title>File Manager</title>
       </paramsfo>

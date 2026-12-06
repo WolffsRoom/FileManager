@@ -93,18 +93,29 @@ static int configure_thread(SceSize size,void *args) {
 }
 int module_start(SceSize size,void *args) {
     (void)size;(void)args;
+    sceIoMkdir("ux0:data/FileManager",0777);
+    trace("module-start",0);
     tai_module_info_t shell={0};shell.size=sizeof(shell);
     int result=taiGetModuleInfo("SceShell",&shell);
-    if(result<0 || shell.module_nid!=SHELL_NID)return SCE_KERNEL_START_FAILED;
+    if(result<0 || shell.module_nid!=SHELL_NID) {
+        trace("unsupported-shell",result<0?result:(int)shell.module_nid);
+        return SCE_KERNEL_START_FAILED;
+    }
     SceKernelModuleInfo info={0};info.size=sizeof(info);
     result=sceKernelGetModuleInfo(shell.modid,&info);
     if(result<0 || info.segments[0].memsz<0x2ad898u+10)return SCE_KERNEL_START_FAILED;
     shell_base=(uintptr_t)info.segments[0].vaddr;
-    // Firmware guard for the controller whose title field is used above.
-    static const unsigned char signature[]={0x10,0xb5,0x04,0x1c,0x94,0xf8,0x18,0x01,0x00,0x28};
-    const unsigned char *code=(const unsigned char *)(shell_base+0x2ad898u);
-    for(unsigned i=0;i<sizeof(signature);++i)if(code[i]!=signature[i])return SCE_KERNEL_START_FAILED;
-    sceIoMkdir("ux0:data/FileManager",0777);
+    // The update service legitimately hooks the LiveArea routine before this
+    // module starts. Its patched prologue cannot serve as our firmware guard.
+    // Check the exact retail module NID and that our read-only slot is mapped.
+    const uintptr_t slot=shell_base+CONTROLLER_SLOT;
+    int mapped=0;
+    for(unsigned i=0;i<sizeof(info.segments)/sizeof(info.segments[0]);++i) {
+        uintptr_t start=(uintptr_t)info.segments[i].vaddr;
+        if(info.segments[i].memsz>=sizeof(uintptr_t) && slot>=start &&
+           slot-start<=info.segments[i].memsz-sizeof(uintptr_t))mapped=1;
+    }
+    if(!mapped){trace("controller-slot-unmapped",-1);return SCE_KERNEL_START_FAILED;}
     launch_hook=taiHookFunctionImport(&launch_ref,"SceShell",0xa6605d6fu,0x003c634fu,launch_uri);
     trace("search-uri-hook",launch_hook);
     if(launch_hook<0)return SCE_KERNEL_START_FAILED;
