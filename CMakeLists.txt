@@ -217,6 +217,7 @@ set(FM_BUILD_INFO "${CMAKE_BINARY_DIR}/build-info.txt")
 set(FM_BUILD_INPUTS "${CMAKE_BINARY_DIR}/eboot.bin" "${RCO_FILE}"
   "${CMAKE_BINARY_DIR}/modules/livearea/fm-livearea.suprx"
   "${CMAKE_SOURCE_DIR}/resource/sce_sys/homebrew_update.ini"
+  "${CMAKE_SOURCE_DIR}/resource/sce_sys/liveareaplus.ini"
   "${CMAKE_BINARY_DIR}/modules/kernel/kernel.skprx" "${CMAKE_BINARY_DIR}/modules/user/user.suprx"
   "${CMAKE_BINARY_DIR}/modules/usbdevice/usbdevice.skprx" "${CMAKE_BINARY_DIR}/modules/bginstaller/bginstaller.suprx"
   "${CMAKE_SOURCE_DIR}/resources/umass.skprx" "${CMAKE_SOURCE_DIR}/module/libSceAvPlayerPSVitaRGBA8888.suprx"
@@ -235,6 +236,7 @@ vita_create_vpk(FileManager.vpk ${VITA_TITLEID} eboot.bin
     ${FM_BUILD_INFO} resource/build-info.txt
     ${CMAKE_BINARY_DIR}/modules/livearea/fm-livearea.suprx module/fm-livearea.suprx
     resource/sce_sys/homebrew_update.ini sce_sys/homebrew_update.ini
+    resource/sce_sys/liveareaplus.ini sce_sys/liveareaplus.ini
       third_party/miniz/LICENSE resource/licenses/miniz.txt
     ${RCO_FILE} resource/file_manager_plugin.rco
 	${CMAKE_BINARY_DIR}/modules/kernel/kernel.skprx module/kernel.skprx

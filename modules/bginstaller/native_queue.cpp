@@ -3,6 +3,7 @@
 #include <sdk_compat.h>
 #include <psp2/net/net.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
 #include <taihen.h>
 #include "core/install_queue.h"
 #include "native_queue.h"
@@ -115,10 +116,16 @@ static int export_file(unsigned int *data)
         // Only the final promotion needs the foreground app closed. The ZIP
         // payload is already being processed by this resident Shell module.
         int present = 0;
+        uint64_t waitStarted = sceKernelGetProcessTimeWide();
         while (result >= 0 && alive && (present = has_app()) > 0) sceKernelDelayThread(100000);
+        fm_install_trace("foreground-wait-ms",(int)((sceKernelGetProcessTimeWide()-waitStarted)/1000));
         if (result >= 0 && !alive) result = (int)0x80010010;
         if (result >= 0 && present < 0) result = present;
-        if (result >= 0) result = fm_promote_prepared(stage, job.titleid);
+        if (result >= 0) {
+            uint64_t promoteStarted = sceKernelGetProcessTimeWide();
+            result = fm_promote_prepared(stage, job.titleid);
+            fm_install_trace("promotion-active-ms",(int)((sceKernelGetProcessTimeWide()-promoteStarted)/1000));
+        }
             job.result = result;
             job.state = result < 0 ? FM_QUEUE_ERROR : FM_QUEUE_DONE;
             int saved = fm_queue_write(&job);

@@ -2,24 +2,30 @@
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/processmgr.h>
+#include "liveareaplus/metrics.h"
 #include <string.h>
 #include "native_extract.h"
 #include "native_queue.h"
 #include "core/background_zip.h"
 extern "C" void *sce_paf_malloc(size_t);
 extern "C" void sce_paf_free(void *);
-struct ZipFiles { SceUID input, output; const char *stage; char path[1024]; uint64_t written; };
+struct ZipFiles { SceUID input, output; const char *stage; char path[1024]; uint64_t written; LpReadCursor cursor; LpDirCache directories; };
+static int64_t seek_input(void *user, uint64_t offset) {
+    ZipFiles *files=(ZipFiles *)user;
+    return sceIoLseek(files->input,offset,SCE_SEEK_SET);
+}
+static int read_input(void *user, void *data, size_t size) {
+    return sceIoRead(((ZipFiles *)user)->input,data,size);
+}
 static int read_at(void *user, uint64_t offset, void *data, size_t size) {
     ZipFiles *files=(ZipFiles *)user;
-    int64_t seek=sceIoLseek(files->input,offset,SCE_SEEK_SET);
-    if(seek<0)return (int)seek;
-    size_t read=0;
-    while(read<size) {
-        int n=sceIoRead(files->input,(char *)data+read,size-read);
-        if(n<=0)return n<0?n:(int)0x80010016;
-        read+=n;
-    }
-    return 0;
+    LpReadOps ops={files,seek_input,read_input};
+    return lp_read_at(&files->cursor,&ops,offset,data,size)==LP_OK?0:(int)0x80010005;
+}
+static int make_directory(void *,const char *path) {
+    int result=sceIoMkdir(path,0777);
+    return result>=0 || (uint32_t)result==0x80010011u?0:result;
 }
 static int begin(void *user, const char *name, uint64_t) {
     // These files were validated, normalized and signed before registration.
@@ -28,8 +34,8 @@ static int begin(void *user, const char *name, uint64_t) {
     int n=sceClibSnprintf(files->path,sizeof(files->path),"%s/%s",files->stage,name);
     if(n<0 || n>=(int)sizeof(files->path))return (int)0x80010016;
     for(char *p=files->path+strlen(files->stage)+1;*p;++p)if(*p=='/') {
-        *p=0;int result=sceIoMkdir(files->path,0777);*p='/';
-        if(result<0 && (uint32_t)result!=0x80010011u)return result;
+        *p=0;int result=lp_ensure_directory(&files->directories,files->path,make_directory,nullptr);*p='/';
+        if(result<0)return result;
     }
     files->output=sceIoOpen(files->path,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0666);
     return files->output<0?files->output:1;
@@ -57,10 +63,16 @@ int fm_extract_native_vpk(uint32_t id,const FmInstallJob *job,const char *stage)
     SceIoStat stat={};int result=sceIoGetstat(source,&stat);
     if(result<0)return result;
     if((uint64_t)stat.st_size!=job->source_size)return (int)0x80010016;
-    ZipFiles files={sceIoOpen(source,SCE_O_RDONLY,0),-1,stage,{0},0};
+    ZipFiles files={};files.input=sceIoOpen(source,SCE_O_RDONLY,0);files.output=-1;files.stage=stage;
     if(files.input<0)return files.input;
     FmZipIo io={&files,job->source_size,read_at,begin,write_data,end,sce_paf_malloc,sce_paf_free};
+    const uint64_t started=sceKernelGetProcessTimeWide();
     result=fm_zip_extract(&io,job->sfo_crc32);
+    fm_install_trace("extract-active-ms",(int)((sceKernelGetProcessTimeWide()-started)/1000));
+    fm_install_trace("extract-read-calls",(int)files.cursor.reads);
+    fm_install_trace("extract-seek-calls",(int)files.cursor.seeks);
+    fm_install_trace("extract-mkdir-calls",(int)files.directories.operations);
+    fm_install_trace("extract-mkdir-cache-hits",(int)files.directories.hits);
     if(files.output>=0)end(&files,0);
     sceIoClose(files.input);
     return result;

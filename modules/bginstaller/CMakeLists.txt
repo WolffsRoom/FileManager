@@ -16,11 +16,13 @@ add_executable(bginstaller
   ../../src/core/background_zip.c
   ../../third_party/miniz/miniz_tinfl.c
   ../../src/core/install_queue.c
+  ../../third_party/liveareaplus/src/metrics.c
 )
 
 target_compile_options(bginstaller PRIVATE -Wall -O2)
 target_compile_definitions(bginstaller PRIVATE MINIZ_NO_MALLOC MINIZ_NO_STDIO NDEBUG MINIZ_LITTLE_ENDIAN=1 MINIZ_USE_UNALIGNED_LOADS_AND_STORES=0)
 target_include_directories(bginstaller PRIVATE "${CMAKE_SOURCE_DIR}/third_party/miniz")
+target_include_directories(bginstaller PRIVATE "${CMAKE_SOURCE_DIR}/third_party/liveareaplus/include")
 target_include_directories(bginstaller PRIVATE "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/paf" "${CMAKE_SOURCE_DIR}/paf/include" "${CMAKE_SOURCE_DIR}/paf/sdk_wrapper")
 target_link_options(bginstaller PRIVATE -Wl,-q -nostdlib)
 
