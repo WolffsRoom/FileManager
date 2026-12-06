@@ -1,8 +1,8 @@
 <?xml version='1.0' encoding='utf-8'?>
 <changeinfo>
-  <changes>File Manager 1.03 test
-- Corrige a inicialização da pesquisa nativa e seu link para o File Manager.
-- Restaura o link após atualizar a LiveArea.
-- Aviso de autoatualização exibido na própria interface PAF do aplicativo.
-- Canal de teste com verificação de versão e integridade do VPK.</changes>
+  <changes>File Manager 1.04 test
+- Pesquisa nativa direcionada ao site sem ler controladores privados do sistema.
+- Retoma apenas instalações realmente pendentes, depois de carregar a lista.
+- Histórico de tarefas concluídas não carrega mais o instalador durante a abertura.
+- Compatibilidade do atualizador externo depende de teste isolado dos plugins.</changes>
 </changeinfo>

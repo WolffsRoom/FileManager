@@ -318,6 +318,7 @@ private:
 	bool m_alphaVisible;
 	bool m_qrDownload;
 	bool m_updateStatusChecked = false;
+	bool m_backgroundResumeChecked = false;
 	DownloadInfo m_qrInfo;
 	int32_t m_qrInspectResult;
 	int32_t m_alphaCurrent;

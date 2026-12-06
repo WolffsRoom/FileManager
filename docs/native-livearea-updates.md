@@ -1,80 +1,57 @@
-# File Manager — native LiveArea test channel
+# File Manager — LiveArea test channel
 
-`FILEMGR01` keeps its native LiveArea. The `test` branch publishes the update
-feed at `update/FILEMGR01-ver.xml`, and `sce_sys/homebrew_update.ini` points to
-that stable raw GitHub URL. The final VPK is an immutable prerelease asset.
-The XML records its actual APP_VER, CONTENT_ID, size and SHA-1; a branch push
-alone does not publish a newer installable version.
+The `test` branch publishes `update/FILEMGR01-ver.xml`, generated from the exact
+VPK in an immutable prerelease. The native feed contains APP_VER, CONTENT_ID,
+size and SHA-1. A same-version build is not a newer native update.
 
-## Components on the Vita
+## Current test status
 
-- **VitaHomebrewUpdate 1.0.1** from
-  <https://github.com/zm2283145/VitaHomebrewUpdate/releases/tag/v1.0.1>
-  handles the native update query, confirmation, BGDL download, verification,
-  and installation. It is an external dependency, not redistributed in this VPK.
-- **FMLiveArea** is built from `modules/livearea`. It registers Internet Search
-  and Refresh for FILEMGR01 using SceLsdb, and redirects only FILEMGR01's native
-  `search:` requests to
-  <https://wolffsroom.github.io/WolffsStore/WolffsRoom/FileManager/>.
-- The VPK uses `CATEGORY=gdc` (downloadable non-game application), preserving
-  the title ID, stable content ID and native appmeta asset location. `gda` is
-  reserved for system apps and was withdrawn after a Vita LiveArea error.
-  The Plus button and native controls still require a hardware check.
-- File Manager's existing background installer remains responsible for local
-  VPK operations. The native release updater uses its own title-scoped queue.
+VitaHomebrewUpdate 1.0.1 was **disabled on the test Vita after freezes during
+launch**. Its own log reported hook status 1 (not READY), with private hook
+signature mismatches. Fetching a manifest successfully did not establish that
+the complete native install/start flow was compatible. Do not re-enable it on
+this setup until the incompatibility has been isolated. The 1.03 release was
+withdrawn. Version 1.04 remains available for testing the package and search.
 
-Both Shell components require retail firmware **3.65** and a restart after
-installation/replacement. FMLiveArea checks the exact Shell NID. Before reading
-its controller it asks the kernel whether the whole address range is readable;
-membership in the loader's ELF segments is not required. An unavailable
-controller does not prevent registration of the per-title search URL.
-It leaves all other titles and URIs unchanged. The update service's patched
-LiveArea prologue is intentionally not used as a second signature check.
+The existing File Manager local VPK background installer is independent of that
+external updater. It remains available. At launch, it resumes only jobs that
+are actually queued/installing, after the initial listing is loaded. Completed
+job directories no longer cause a cold Shell module injection during startup.
 
-The bridge restores the per-title search/reload entries when a native LiveArea
-refresh replaces them. File Manager displays its local self-update receipt on
-its own PAF notice page, without opening a system common dialog during launch.
+## Native search
 
-Do not combine VitaHomebrewUpdate with VitaDB Downloader's `vdb_daemon.suprx`;
-this is an upstream documented incompatibility. The installer refuses that
-combination and preserves `ur0:tai/config.txt` before changing it.
+`modules/livearea` now uses only the public AppMgr launch-URI import in SceShell.
+It has no controller offsets, memory reads, database writes or polling thread.
+The native search request for the default title (`File Manager`, `FileManager`,
+`Gerenciador de arquivos`, including the SFO's nonbreaking spaces) goes to:
 
-## Publishing a test update
+<https://wolffsroom.github.io/WolffsStore/WolffsRoom/FileManager/>
 
-1. Increase the numeric `VITA_VERSION` when publishing a newer native update.
-   A new timestamp with the same APP_VER is insufficient for the native service.
-2. Build the VPK and run:
+Both `search:` requests and the known Google search endpoints are accepted,
+only when the query is an exact File Manager title. A different explicit title
+ID, another application's name, malformed encoding and unrelated URLs pass
+through. Custom user-renamed File Manager titles are not yet recognized.
+The bridge is guarded for the tested retail 3.65 Shell NID.
 
-   ```sh
-   python3 tools/make_livearea_feed.py build/FileManager.vpk v1.03-test-YYYYMMDD
-   ```
+`scripts/install-livearea.ps1` defaults to **search only**. It backs up the
+configuration, preserves other plugin directives, verifies uploaded hashes and
+requires a reboot to load the changed Shell component. It does not install or
+enable the external updater in that mode. Recovery copies are under
+`ux0:data/FileManager/backups/livearea-<timestamp>/` and `ur0:tai/`.
 
-3. Commit the code and generated feed to `test`. Publish a prerelease pointing
-   to that commit, with the exact VPK named
-   `FILEMGR01-01.03-FileManager.vpk`, plus both generated XML files.
-4. Verify the public raw feed, release asset size/hash and the installed title's
-   version. Never rebuild or alter the asset after generating the feed.
+## Publishing
 
-Use the native refresh control to check updates. If a newer version is found,
-the service presents the native update/download flow. When the installed
-version matches the feed, it must not suggest reinstalling an older build.
+1. Increase `VITA_VERSION` for a newer native update.
+2. Build and run `python3 tools/make_livearea_feed.py build/FileManager.vpk TAG`.
+3. Publish the exact generated VPK filename and both XML files in the tagged
+   GitHub prerelease; push the generated feed and source to `test`.
+4. Verify the public asset hash and stable raw feed. GitHub's raw cache can
+   take five minutes to reflect a new manifest.
 
-## Installation and recovery
+`CATEGORY=gdc` identifies an installable non-game application. The earlier
+`gda` system category was withdrawn after missing LiveArea records/assets.
+The memory-card usage bar from Content Manager is still not implemented.
 
-`scripts/install-livearea.ps1` stages the two components through FTP and verifies
-their hashes before updating the config. It never rewrites other plugin lines,
-the boot configuration, or app.db. Backups are stored under
-`ux0:data/FileManager/backups/livearea-<timestamp>/`.
-The script can also stage the per-title INI into the current installation so
-an older File Manager can discover the newly published test release.
-
-After reboot, check `ux0:data/FileManager/livearea.log` and the upstream service
-log under `ux0:data/VitaHomebrewUpdate/`. Restore the saved config to undo the
-Shell integration. The VPK's normal file-management functions do not require
-the release updater plugin.
-
-Provenance: <https://github.com/zm2283145/VitaHomebrewUpdate> documents the 3.65
-controller offsets/signatures and native update behavior. SceLsdb data formats
-and APIs follow <https://github.com/vitasdk/vita-headers>. FMLiveArea is original
-File Manager integration code; the upstream updater binary remains separately
-obtained from its official release and checked against its published SHA-256.
+Reference for the external component (not redistributed in this VPK):
+<https://github.com/zm2283145/VitaHomebrewUpdate/releases/tag/v1.0.1>.
+Its documented client status `2` means READY; `-1`, `0`, `1` require fallback.

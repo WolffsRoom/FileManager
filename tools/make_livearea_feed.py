@@ -60,11 +60,11 @@ def generate(vpk, tag, output):
     ET.SubElement(package, "changeinfo", url=f"{base}/{TITLE_ID}-changeinfo.xml")
     notes = ET.Element("changeinfo")
     ET.SubElement(notes, "changes").text = (
-        "File Manager 1.03 test\n"
-        "- Corrige a inicialização da pesquisa nativa e seu link para o File Manager.\n"
-        "- Restaura o link após atualizar a LiveArea.\n"
-        "- Aviso de autoatualização exibido na própria interface PAF do aplicativo.\n"
-        "- Canal de teste com verificação de versão e integridade do VPK."
+        "File Manager 1.04 test\n"
+        "- Pesquisa nativa direcionada ao site sem ler controladores privados do sistema.\n"
+        "- Retoma apenas instalações realmente pendentes, depois de carregar a lista.\n"
+        "- Histórico de tarefas concluídas não carrega mais o instalador durante a abertura.\n"
+        "- Compatibilidade do atualizador externo depende de teste isolado dos plugins."
     )
     output.mkdir(parents=True, exist_ok=True)
     for name, xml in (("FILEMGR01-ver.xml", root), ("FILEMGR01-changeinfo.xml", notes)):

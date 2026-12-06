@@ -3,7 +3,8 @@ param(
     [int]$Port=1337,
     [string]$Bridge,
     [string]$Updater,
-    [switch]$StageInstalledConfig
+    [switch]$StageInstalledConfig,
+    [switch]$SearchOnly = $true
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path -Parent $PSScriptRoot
@@ -11,12 +12,12 @@ if(!$Bridge){$Bridge=Join-Path $repo 'build/modules/livearea/fm-livearea.suprx'}
 if(!$Updater){$Updater=Join-Path $repo 'build/native-livearea/vita-homebrew-update.suprx'}
 $updaterHash='361E14A336B8492F83EE603C2E0B59BDED6306FB92B749B788A12AD8887C04B2'
 if(!(Test-Path -LiteralPath $Bridge)){throw 'Build fm-livearea.suprx before installation.'}
-if(!(Test-Path -LiteralPath $Updater)){
+if(!$SearchOnly -and !(Test-Path -LiteralPath $Updater)){
     New-Item -ItemType Directory -Force (Split-Path -Parent $Updater) | Out-Null
     & curl.exe --silent --show-error --location --connect-timeout 10 --max-time 90 -o $Updater 'https://github.com/zm2283145/VitaHomebrewUpdate/releases/download/v1.0.1/vita-homebrew-update.suprx'
     if($LASTEXITCODE){throw 'Could not download the official updater.'}
 }
-if((Get-FileHash -LiteralPath $Updater).Hash -ne $updaterHash){throw 'Official updater SHA-256 does not match release v1.0.1.'}
+if(!$SearchOnly -and (Get-FileHash -LiteralPath $Updater).Hash -ne $updaterHash){throw 'Official updater SHA-256 does not match release v1.0.1.'}
 $stamp=[TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTimeOffset]::UtcNow,'E. South America Standard Time').ToString('yyyyMMdd-HHmmss')
 $local=Join-Path $repo "build/livearea-install-$stamp"
 New-Item -ItemType Directory -Force $local | Out-Null
@@ -44,8 +45,10 @@ $null=GetRemote 'ur0:/tai/config.txt' $config
 if(GetRemote 'ux0:/tai/config.txt' (Join-Path $local 'ux0-config.txt') -Optional){throw 'ux0:tai/config.txt overrides ur0; resolve it before installing.'}
 $text=[IO.File]::ReadAllText($config)
 $directives=@($text -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_ -and !$_.StartsWith('#')})
-if($directives -match '(?i)vdb_daemon\.suprx'){throw 'VitaHomebrewUpdate is incompatible with the active VitaDB daemon. No changes applied.'}
-$plugins=@('ur0:tai/vita-homebrew-update.suprx','ur0:tai/fm-livearea.suprx')
+if(!$SearchOnly -and $directives -match '(?i)vdb_daemon\.suprx'){throw 'VitaHomebrewUpdate is incompatible with the active VitaDB daemon. No changes applied.'}
+if(!$SearchOnly -and $directives -match '(?i)download_enabler\.suprx'){throw 'Download Enabler overlaps the native updater hooks. Isolate the conflict before enabling the updater. No changes applied.'}
+$plugins=@('ur0:tai/fm-livearea.suprx')
+if(!$SearchOnly){$plugins=@('ur0:tai/vita-homebrew-update.suprx')+$plugins}
 $section='';$installed=@{}
 foreach($line in $directives){
     if($line.StartsWith('*')){$section=$line;continue}
@@ -71,7 +74,8 @@ $kept=@($new -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_ -and
 $oldKept=@($directives | Where-Object {$plugins -notcontains $_})
 if(($kept -join "`n") -cne ($oldKept -join "`n")){throw 'Active plugin directives changed unexpectedly.'}
 PutVerified $config "$backup/config.before.txt"
-$files=@(@{local=$Bridge;remote='ur0:/tai/fm-livearea.suprx'},@{local=$Updater;remote='ur0:/tai/vita-homebrew-update.suprx'})
+$files=@(@{local=$Bridge;remote='ur0:/tai/fm-livearea.suprx'})
+if(!$SearchOnly){$files+=@{local=$Updater;remote='ur0:/tai/vita-homebrew-update.suprx'}}
 if($StageInstalledConfig){$files+=@{local=(Join-Path $repo 'resource/sce_sys/homebrew_update.ini');remote='ux0:/app/FILEMGR01/sce_sys/homebrew_update.ini'}}
 foreach($file in $files){
     $leaf=($file.remote -replace '[:/]','_')
@@ -89,5 +93,5 @@ RenameRemote 'ur0:/tai/config.txt' $rollback
 try{RenameRemote $temporary 'ur0:/tai/config.txt'}catch{RenameRemote $rollback 'ur0:/tai/config.txt';throw}
 $final=Join-Path $local 'config.final.txt';$null=GetRemote 'ur0:/tai/config.txt' $final
 if((Get-FileHash $final).Hash -ne (Get-FileHash $newFile).Hash){throw "Config readback mismatch. Restore $rollback before restarting."}
-[ordered]@{installed=$true;restart_required=$true;backup=$backup;config_backup=$rollback;bridge_sha256=(Get-FileHash $Bridge).Hash;updater_sha256=$updaterHash;stage_installed_config=[bool]$StageInstalledConfig} | ConvertTo-Json | Set-Content (Join-Path $local 'result.json') -Encoding UTF8
+[ordered]@{installed=$true;restart_required=$true;backup=$backup;config_backup=$rollback;bridge_sha256=(Get-FileHash $Bridge).Hash;search_only=[bool]$SearchOnly;stage_installed_config=[bool]$StageInstalledConfig} | ConvertTo-Json | Set-Content (Join-Path $local 'result.json') -Encoding UTF8
 "Installed and verified. Restart the Vita. Backup: $backup"

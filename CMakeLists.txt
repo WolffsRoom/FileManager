@@ -14,7 +14,7 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "File Manager")
 set(VITA_TITLEID  "FILEMGR01")
-set(VITA_VERSION  "01.03")
+set(VITA_VERSION  "01.04")
 set(VITA_CONTENT_ID "EP9000-${VITA_TITLEID}_00-0000000000000000")
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

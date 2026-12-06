@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <psp2/rtc.h>
 #include <psp2/touch.h>
+#include <psp2/io/dirent.h>
 
 #include "common.h"
 #include "dialog.h"
@@ -237,6 +238,26 @@ namespace {
 		return result;
 	}
 
+	bool BackgroundQueuePending()
+	{
+		SceUID dir = sceIoDopen(FM_QUEUE_ROOT);
+		if (dir < 0) return false;
+		SceIoDirent item = {};
+		bool pending = false;
+		while (sceIoDread(dir, &item) > 0) {
+			uint32_t token = 0;
+			char name[32];
+			snprintf(name, sizeof(name), "fm-%s.vpk", item.d_name);
+			FmInstallJob job = {};
+			if (fm_queue_token(name, &token) && fm_queue_read(token, &job) >= 0 &&
+				(job.state == FM_QUEUE_QUEUED || job.state == FM_QUEUE_INSTALLING)) {
+				pending = true; break;
+			}
+		}
+		sceIoDclose(dir);
+		return pending;
+	}
+
 	class ResumeNativeQueueJob : public job::JobItem
 	{
 	public:
@@ -464,8 +485,6 @@ BrowserMenu::BrowserMenu() : m_clipboardIsMove(false), m_pending(Pending_None), 
 	m_iconCount(0), m_vpkIconCount(0), m_ftpShown(false), m_ftpBusy(false), m_musicShown(false), m_backPending(false), m_backPage(NULL), m_markPending(false), m_focusedButton(NULL), m_selectAllPending(false), m_selectAllPage(NULL), m_itemPending(false), m_itemPage(NULL), m_itemIndex(-1), m_optionsPending(false), m_selectButtonPending(false), m_selectionActionPending(false), m_selectionAction(Action_Select), m_searchVisible(false), m_alphaTouch(false), m_alphaVisible(false), m_qrDownload(false), m_alphaCurrent(-1), m_bgInstallPoll(0), m_optionTarget(-1), m_undoType(Undo_None)
 {
 	sce_paf_memset(&m_qrInfo, 0, sizeof(m_qrInfo));
-	SceIoStat queueStat;
-	if (sceIoGetstat(FM_QUEUE_ROOT, &queueStat) >= 0) Enqueue(new ResumeNativeQueueJob());
 	m_qrInspectResult = 0;
 	Plugin::PageOpenParam openParam;
 	openParam.graphics_flag = 0x80;
@@ -763,6 +782,12 @@ void BrowserMenu::UpdateBackground()
 	if (++m_bgInstallPoll % 120 == 0 && !m_operationRunning && !dialog::IsActive() &&
 		!g_appPlugin->PageRoot(page_notice))
 	{
+		if (!m_backgroundResumeChecked && m_root->IsActivated() && !m_pages.empty() && Top()->loaded) {
+			m_backgroundResumeChecked = true;
+			// Finished job folders must not cause a cold Shell module injection
+			// ahead of the initial listing or during the native launch gate.
+			if (BackgroundQueuePending()) Enqueue(new ResumeNativeQueueJob());
+		}
 		if (!m_updateStatusChecked && m_root->IsActivated()) {
 			m_updateStatusChecked = true;
 			FmUpdateReceipt receipt = {};
