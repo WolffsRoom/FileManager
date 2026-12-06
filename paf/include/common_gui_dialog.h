@@ -75,6 +75,7 @@ namespace sce {
 				if (m_func) {
 					m_func(instance_slot, type, m_data);
 				}
+				return 0;
 			}
 
 		protected:

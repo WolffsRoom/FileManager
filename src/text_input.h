@@ -14,9 +14,11 @@ public:
 
 	typedef void (*Callback)(const paf::wstring &text, void *userdata);
 
-	TextInput(paf::ui::Widget *parentRoot, const wchar_t *title, const paf::wstring &initial, Callback cb, void *userdata);
+	TextInput(paf::ui::Widget *parentRoot, const wchar_t *title, const paf::wstring &initial, Callback cb, void *userdata,
+		bool editImmediately = false);
 
 	~TextInput();
+	void SetPasswordMode() { m_box->SetPasswordMode(true); }
 
 private:
 
@@ -28,6 +30,7 @@ private:
 	Callback m_cb;
 	void *m_userdata;
 	paf::wstring m_result;
+	bool m_finishing = false;
 };
 
 #endif

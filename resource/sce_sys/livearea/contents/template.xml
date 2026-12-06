@@ -2,12 +2,17 @@
 <!-- Same style as the system's Content Manager: the LiveArea itself writes the
      application title in the top left corner. The text is the TITLE of param.sfo,
      localized there ("Gerenciador de arquivos" on Portuguese consoles). -->
-<livearea style="content_manager" format-ver="01.00" content-rev="2">
+<livearea style="content_manager" format-ver="01.00" content-rev="3">
 	<livearea-background>
 		<image>labg.png</image>
 	</livearea-background>
 
 	<title color="#ffffff"/>
+	<!-- Internet Search is registered by the FILEMGR01-only LiveArea bridge;
+	     the native refresh action is handled by VitaHomebrewUpdate. -->
+	<system-function-zone>
+		<func>reload</func>
+	</system-function-zone>
 
 	<gate>
 		<startup-image>gate.png</startup-image>

@@ -14,5 +14,9 @@ foreach ($path in @('sdstor0:xmc-lp-ign-userext','sdstor0:gcd-lp-ign-gamero','sd
 if ($browser -notmatch 'UsbMenu::Open') { throw 'Select does not open the configured USB modal' }; if ((Get-Content -Raw "$PSScriptRoot\..\src\usb_menu.cpp") -notmatch 'usb::Toggle') { throw 'USB modal does not start the service' }
 if ($cmake -notmatch 'modules/usbdevice/usbdevice.skprx module/usbdevice.skprx') { throw 'usbdevice.skprx is not packaged' }
 if ($cmake -notmatch 'resources/umass.skprx module/umass.skprx') { throw 'umass.skprx is not packaged' }
+if ($usb -notmatch 'sceUsbstorVStorStart\(SCE_USBSTOR_VSTOR_TYPE_FAT\)' -or
+    $usb -notmatch 'sceIoOpen\(path, SCE_O_RDONLY' -or $usb -notmatch '_vshIoMount\(id,') {
+    throw 'USB must probe the raw volume, use the VitaSDK FAT mode, and remount on exit'
+}
 
 'USB Select checks passed'

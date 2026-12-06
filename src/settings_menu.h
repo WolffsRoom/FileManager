@@ -14,6 +14,7 @@ class SettingsMenu
 public:
 
 	typedef void (*ChangeCallback)(void *userdata);
+	typedef bool (*VolumeBusyCallback)(const char *path, void *userdata);
 
 	enum Level
 	{
@@ -29,7 +30,14 @@ public:
 		Level_AutoDecrypt,
 		Level_Navigation,
 		Level_Shortcuts,
-		Level_Commands
+		Level_Commands,
+		Level_Recent,
+		Level_ManualVolumes,
+		Level_Interface,
+		Level_ThemeColors,
+		Level_AutoMinimizeMusic,
+		Level_Mp3,
+		Level_MusicAnimation
 	};
 
 	class ListViewCb : public paf::ui::listview::ItemFactory
@@ -58,7 +66,8 @@ public:
 		SettingsMenu *m_parent;
 	};
 
-	SettingsMenu(paf::ui::Widget *parentRoot, ChangeCallback cb, void *userdata, bool openUsbDevice = false);
+	SettingsMenu(paf::ui::Widget *parentRoot, ChangeCallback cb, void *userdata, bool openUsbDevice = false,
+		VolumeBusyCallback volumeBusy = NULL);
 	~SettingsMenu();
 
 	paf::ui::ListItem *CreateItem(paf::ui::listview::ItemFactory::CreateParam &param);
@@ -74,9 +83,11 @@ private:
 	void QueueLevel(Level level);
 	void OnPowerRequested(int32_t action);
 	void OnPowerDialog(int32_t buttonCode);
+	void ToggleVolume(int32_t row);
 	int32_t RowCount(Level level);
 	bool IsSelected(int32_t row);
 	bool ShowsToggle() const;
+	bool ShowsToggle(int32_t row) const;
 	void UpdateChecks();
 	void UpdateFontPreview();
 	void UpdateOpacityLabel();
@@ -102,6 +113,8 @@ private:
 	uint64_t m_switchTick;
 	ChangeCallback m_cb;
 	void *m_userdata;
+	VolumeBusyCallback m_volumeBusy;
+	int32_t m_pendingUnmount = -1;
 	Level m_level;
 	int32_t m_rows;
 	paf::vector<paf::string> m_shortcuts;

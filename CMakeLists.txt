@@ -14,7 +14,8 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "File Manager")
 set(VITA_TITLEID  "FILEMGR01")
-set(VITA_VERSION  "00.90")
+set(VITA_VERSION  "01.01")
+set(VITA_CONTENT_ID "EP9000-${VITA_TITLEID}_00-0000000000000000")
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
@@ -26,6 +27,10 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=gnu++11 ${COMMON_FLAGS} -fshort-wch
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-q -Wl,--no-wchar-size-warning -Wl,--wrap=sceIoOpen -Wl,--wrap=sceIoRead -Wl,--wrap=sceIoWrite -Wl,--wrap=sceIoClose")
 set(VITA_MAKE_FSELF_FLAGS "${VITA_MAKE_FSELF_FLAGS} -a 0x2808000000000000")
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1 -d ATTRIBUTE=33408 -d ATTRIBUTE_MINOR=16")
+# Classify this utility as an application, like Content Manager, rather than a
+# game with PlayStation Plus savedata controls. Keep the same stable content ID
+# used by our package signer for future updates of FILEMGR01.
+set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -s CATEGORY=gda -s CONTENT_ID=${VITA_CONTENT_ID}")
 # Localized title shown by the LiveArea (content_manager style) and the system.
 # The spaces are U+00A0: vita.cmake splits these flags on ASCII spaces.
 # TITLE_07 = Portuguese, TITLE_17 = Portuguese (Brazil).
@@ -51,6 +56,7 @@ add_subdirectory(modules/kernel)
 add_subdirectory(modules/user)
 add_subdirectory(modules/usbdevice)
 add_subdirectory(modules/bginstaller)
+add_subdirectory(modules/livearea)
 
 # Resource -------------------------------------------------------------------
 file(GLOB RCO_INPUTS CONFIGURE_DEPENDS resource/*.xml resource/locale/*.xml resource/texture/* resource/ui/*.png)
@@ -80,6 +86,8 @@ add_executable(FileManager
   src/ftp.cpp
   src/ftp_menu.cpp
   src/text_view.cpp
+  src/diagnostic_view.cpp
+  src/core/vita_dump.c
   src/info_menu.cpp
   src/notice_menu.cpp
   src/music_menu.cpp
@@ -113,6 +121,9 @@ add_executable(FileManager
   src/core/bubble.c
   src/core/vpk_assets.c
   src/core/install.c
+  src/core/update_version.c
+  src/core/install_queue.c
+  src/core/bgdl_client.cpp
   legacy/sha1.c
   src/text_input.cpp
   src/format.cpp
@@ -124,7 +135,7 @@ add_executable(FileManager
   legacy/strnatcmp.c
 )
 add_dependencies(FileManager file_manager_rco)
-add_dependencies(FileManager kernel.skprx-self user.suprx-self vitashell_user_stubs usbdevice.skprx-self bginstaller.suprx-self)
+add_dependencies(FileManager fm-livearea.suprx-self kernel.skprx-self user.suprx-self vitashell_user_stubs usbdevice.skprx-self bginstaller.suprx-self)
 
 # FMVita's audio engine and libmad are older C: keep GCC 15's stricter defaults as warnings.
 file(GLOB LEGACY_AUDIO_SOURCES legacy/audio/*.c legacy/libmad/*.c)
@@ -144,6 +155,8 @@ target_include_directories(FileManager PRIVATE
 	modules/user
 )
 
+target_link_options(FileManager PRIVATE "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/scripts/vita-module-gap.ld")
+set_property(TARGET FileManager APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vita-module-gap.ld")
 target_link_libraries(FileManager
   ScePaf_stub
   SceCommonGuiDialog_stub
@@ -200,21 +213,41 @@ target_link_libraries(FileManager
 )
 
 vita_create_self(eboot.bin FileManager UNSAFE)
+set(FM_BUILD_INFO "${CMAKE_BINARY_DIR}/build-info.txt")
+set(FM_BUILD_INPUTS "${CMAKE_BINARY_DIR}/eboot.bin" "${RCO_FILE}"
+  "${CMAKE_BINARY_DIR}/modules/livearea/fm-livearea.suprx"
+  "${CMAKE_SOURCE_DIR}/resource/sce_sys/homebrew_update.ini"
+  "${CMAKE_BINARY_DIR}/modules/kernel/kernel.skprx" "${CMAKE_BINARY_DIR}/modules/user/user.suprx"
+  "${CMAKE_BINARY_DIR}/modules/usbdevice/usbdevice.skprx" "${CMAKE_BINARY_DIR}/modules/bginstaller/bginstaller.suprx"
+  "${CMAKE_SOURCE_DIR}/resources/umass.skprx" "${CMAKE_SOURCE_DIR}/module/libSceAvPlayerPSVitaRGBA8888.suprx"
+  "${CMAKE_SOURCE_DIR}/legacy/resources/head.bin" "${CMAKE_SOURCE_DIR}/assets/icon0.png"
+  "${CMAKE_SOURCE_DIR}/assets/pic0.png" "${CMAKE_SOURCE_DIR}/assets/gate.png" "${CMAKE_SOURCE_DIR}/assets/labg.png"
+    "${CMAKE_SOURCE_DIR}/resource/sce_sys/livearea/contents/template.xml"
+    "${CMAKE_SOURCE_DIR}/third_party/miniz/LICENSE")
+add_custom_command(OUTPUT "${FM_BUILD_INFO}"
+  COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/write_build_info.py" "${VITA_VERSION}" "${FM_BUILD_INFO}" ${FM_BUILD_INPUTS}
+  DEPENDS ${FM_BUILD_INPUTS} "${CMAKE_SOURCE_DIR}/tools/write_build_info.py" VERBATIM)
+add_custom_target(file_manager_build_info DEPENDS "${FM_BUILD_INFO}")
 vita_create_vpk(FileManager.vpk ${VITA_TITLEID} eboot.bin
   VERSION ${VITA_VERSION}
   NAME ${VITA_APP_NAME}
   FILE
+    ${FM_BUILD_INFO} resource/build-info.txt
+    ${CMAKE_BINARY_DIR}/modules/livearea/fm-livearea.suprx module/fm-livearea.suprx
+    resource/sce_sys/homebrew_update.ini sce_sys/homebrew_update.ini
+      third_party/miniz/LICENSE resource/licenses/miniz.txt
     ${RCO_FILE} resource/file_manager_plugin.rco
 	${CMAKE_BINARY_DIR}/modules/kernel/kernel.skprx module/kernel.skprx
 	${CMAKE_BINARY_DIR}/modules/user/user.suprx module/user.suprx
 	${CMAKE_BINARY_DIR}/modules/usbdevice/usbdevice.skprx module/usbdevice.skprx
-	${CMAKE_BINARY_DIR}/modules/bginstaller/bginstaller.suprx module/bginstaller.suprx
+	${CMAKE_BINARY_DIR}/modules/bginstaller/bginstaller.suprx module/bginstaller_v7.suprx
 	resources/umass.skprx module/umass.skprx
 	module/libSceAvPlayerPSVitaRGBA8888.suprx module/libSceAvPlayerPSVitaRGBA8888.suprx
     legacy/resources/head.bin resource/head.bin
-    resource/sce_sys/icon0.png sce_sys/icon0.png
-    resource/sce_sys/pic0.png sce_sys/pic0.png
-    resource/sce_sys/livearea/contents/gate.png sce_sys/livearea/contents/gate.png
-    resource/sce_sys/livearea/contents/labg.png sce_sys/livearea/contents/labg.png
+    assets/icon0.png sce_sys/icon0.png
+    assets/pic0.png sce_sys/pic0.png
+    assets/gate.png sce_sys/livearea/contents/gate.png
+    assets/labg.png sce_sys/livearea/contents/labg.png
     resource/sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
 )
+add_dependencies(FileManager.vpk-vpk file_manager_build_info)

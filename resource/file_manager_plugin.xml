@@ -7,6 +7,12 @@
       <plane texture="tex_common_bg" id="plane_base_bg_page_browser">
         <layout_hint size="960, 544" />
       </plane>
+      <plane texture="_common_texture_transparent" id="plane_old_bg_page_browser">
+        <layout_hint size="960, 544" />
+      </plane>
+      <plane texture="_common_texture_transparent" id="plane_fade_bg_page_browser">
+        <layout_hint size="960, 544" />
+      </plane>
       <template_ref id="template_ref_top_title_bar_page_browser" template="template_top_title_bar" />
       <plane style="_common_style_plane_transparent" id="plane_browser_root_page_browser">
         <layout_hint size="960, 544" />
@@ -89,7 +95,7 @@
         <layout_hint size="1, 1" pos="-463, 271" />
         <focus_hint enable="0" />
       </button>
-      <button style="_common_default_style_button_transparent" id="button_music_indicator_page_browser">
+      <button style="style_button_music_thumbnail" id="button_music_indicator_page_browser">
         <layout_hint size="52, 52" pos="-428, 208" />
         <focus_hint enable="0" />
         <plane texture="tex_ui_musical" id="plane_music_indicator_page_browser">
@@ -190,6 +196,40 @@
         </button>
       </plane>
     </page>
+    <page id="page_diagnostic_view">
+      <plane texture="tex_common_bg" id="plane_bg_page_diagnostic_view">
+        <layout_hint size="960, 544" />
+      </plane>
+      <template_ref id="template_ref_title_page_diagnostic_view" template="template_top_title_bar" />
+      <text style="style_text_ftp_title" id="text_heading_page_diagnostic_view">
+        <layout_hint size="860, 42" pos="0, 181" />
+      </text>
+      <plane style="_common_style_plane_transparent" id="plane_hex_page_diagnostic_view">
+        <layout_hint size="960, 324" pos="0, -2" />
+        <text style="style_text_diagnostic_column" id="text_offset_page_diagnostic_view">
+          <layout_hint size="132, 324" pos="-414, 0" />
+        </text>
+        <text style="style_text_diagnostic_body" id="text_ascii_page_diagnostic_view">
+          <layout_hint size="215, 324" pos="345, 0" />
+        </text>
+      </plane>
+      <text style="style_text_diagnostic_body" id="text_dump_page_diagnostic_view">
+        <layout_hint size="840, 324" pos="0, -2" />
+      </text>
+      <text style="style_text_ftp_info" id="text_status_page_diagnostic_view">
+        <layout_hint size="800, 30" pos="0, -181" />
+      </text>
+      <button style="style_button_option_single" id="button_prev_page_diagnostic_view">
+        <layout_hint size="204, 54" pos="-225, -226" />
+      </button>
+      <button style="style_button_option_single" id="button_jump_page_diagnostic_view">
+        <layout_hint size="204, 54" pos="0, -226" />
+      </button>
+      <button style="style_button_option_single" id="button_next_page_diagnostic_view">
+        <layout_hint size="204, 54" pos="225, -226" />
+      </button>
+      <corner_button sound="_common_sound_button_back" style="_common_style_corner_bottom_left" id="button_back_page_diagnostic_view" />
+    </page>
     <page id="page_text_view">
       <plane texture="tex_common_bg" id="plane_base_bg_page_text_view">
         <layout_hint size="960, 544" />
@@ -208,6 +248,9 @@
       <button style="_common_default_style_button_transparent" id="button_first_page_text_view"><layout_hint size="1, 1" /><focus_hint enable="0" /></button>
       <button style="_common_default_style_button_transparent" id="button_last_page_text_view"><layout_hint size="1, 1" /><focus_hint enable="0" /></button>
     </page>
+    <page id="page_delete_confirm">
+      <template_ref id="template_ref_delete_confirm" template="template_delete_confirm" />
+    </page>
     <page id="page_info">
       <plane style="style_plane_dim" id="plane_dim_page_info">
         <layout_hint size="960, 544" />
@@ -225,7 +268,10 @@
         <text style="style_text_info_details" id="text_details_page_info">
           <layout_hint anchor="1, 0" align="1, 2" size="540, 112" pos="215, 82" />
         </text>
-        <text style="style_text_ftp_activity" id="text_question_page_info">
+        <button style="_common_default_style_button_transparent" id="button_edit_title_page_info">
+          <layout_hint anchor="1, 0" align="1, 0" size="540, 44" pos="215, 126" />
+        </button>
+        <text style="style_text_notice_message" id="text_question_page_info">
           <layout_hint size="720, 34" pos="0, -78" />
         </text>
         <button style="style_button_option_single" id="button_ok_page_info">
@@ -234,6 +280,12 @@
         <button style="style_button_option_single" id="button_cancel_page_info">
           <layout_hint size="240, 60" pos="140, -160" />
         </button>
+        <button style="style_button_option_single" id="button_browse_page_info">
+          <layout_hint size="225, 60" pos="0, -160" />
+        </button>
+      </plane>
+      <plane style="_common_default_style_plane" texture="_common_texture_transparent" id="plane_vpk_flight_page_info">
+        <layout_hint size="120, 120" />
       </plane>
     </page>
     <page id="page_notice">
@@ -275,6 +327,11 @@
       <plane texture="tex_common_bg" id="plane_base_bg_page_music">
         <layout_hint size="960, 544" />
       </plane>
+      <button style="_common_default_style_button_transparent" id="button_screen_off_page_music">
+        <layout_hint size="960, 544" />
+        <focus_hint enable="0" />
+        <plane style="style_plane_black" id="plane_screen_off_page_music"><layout_hint size="960, 544" /></plane>
+      </button>
       <template_ref id="template_ref_top_title_bar_page_music" template="template_top_title_bar" />
 	  <plane style="style_plane_cover_shadow" id="plane_cover_shadow_page_music">
 		<layout_hint size="386, 382" pos="-252, -4" />
@@ -282,14 +339,11 @@
       <plane style="_common_default_style_plane" texture="_common_texture_transparent" id="plane_cover_page_music">
         <layout_hint size="374, 370" pos="-260, 6" />
       </plane>
-      <!-- Six cropped cover strips create the Vita-friendly "genie" funnel
-           between the full player and the mini album art. -->
-      <plane texture="_common_texture_transparent" id="plane_cover_slice_0_page_music"><layout_hint size="374, 62" pos="-260, 160" /></plane>
-      <plane texture="_common_texture_transparent" id="plane_cover_slice_1_page_music"><layout_hint size="374, 62" pos="-260, 98" /></plane>
-      <plane texture="_common_texture_transparent" id="plane_cover_slice_2_page_music"><layout_hint size="374, 62" pos="-260, 36" /></plane>
-      <plane texture="_common_texture_transparent" id="plane_cover_slice_3_page_music"><layout_hint size="374, 62" pos="-260, -26" /></plane>
-      <plane texture="_common_texture_transparent" id="plane_cover_slice_4_page_music"><layout_hint size="374, 62" pos="-260, -88" /></plane>
-      <plane texture="_common_texture_transparent" id="plane_cover_slice_5_page_music"><layout_hint size="374, 62" pos="-260, -150" /></plane>
+      <plane style="_common_style_plane_transparent" id="plane_genius_page_music">
+        <layout_hint size="960, 544" />
+      </plane>
+      <plane style="_common_style_plane_transparent" id="plane_controls_page_music">
+        <layout_hint size="960, 544" />
       <text style="style_text_info_title" id="text_song_page_music">
         <layout_hint anchor="1, 0" align="1, 0" size="500, 44" pos="440, 118" />
       </text>
@@ -343,6 +397,8 @@
         <plane style="style_plane_waveform" id="plane_wave_38_page_music"><layout_hint size="3, 5" pos="222, 0" /></plane>
         <plane style="style_plane_waveform" id="plane_wave_39_page_music"><layout_hint size="3, 5" pos="234, 0" /></plane>
       </plane>
+      <plane style="_common_style_plane_transparent" id="plane_transport_page_music">
+        <layout_hint size="960, 544" />
       <progressbar_touch style="style_progressbar_touch_native" label_mode="2" id="progressbar_seek_page_music">
         <layout_hint anchor="1, 0" align="1, 0" size="480, 24" pos="440, -20" />
       </progressbar_touch>
@@ -372,6 +428,8 @@
         <layout_hint anchor="1, 0" align="1, 0" size="92, 46" pos="710, -112" />
         <plane texture="tex_preview_arrow_right" id="glyph_next_page_music"><layout_hint size="32, 32" /></plane>
       </button>
+      </plane>
+      </plane>
       <button style="_common_default_style_button_transparent" id="button_rewind_page_music">
         <layout_hint size="1, 1" pos="-479, 271" />
         <focus_hint enable="0" />
@@ -382,13 +440,10 @@
       </button>
       <corner_button sound="_common_sound_button_back" style="_common_style_corner_bottom_left" id="button_back_page_music" />
       <corner_button sound="_common_sound_button_enter" style="_common_style_corner_bottom_right" id="button_options_page_music" />
-      <button style="_common_default_style_button_transparent" id="button_screen_off_page_music">
-        <layout_hint size="960, 544" />
-        <focus_hint enable="0" />
-        <plane style="style_plane_black" id="plane_screen_off_page_music"><layout_hint size="960, 544" /></plane>
-      </button>
     </page>
     <page id="page_preview">
+      <plane style="_common_style_plane_transparent" id="plane_content_page_preview">
+        <layout_hint size="960, 544" />
       <plane style="style_plane_black" id="plane_black_page_preview">
         <layout_hint size="960, 544" />
       </plane>
@@ -451,21 +506,45 @@
       </button>
       <corner_button sound="_common_sound_button_back" style="_common_style_corner_bottom_left" id="button_back_page_preview" />
       <corner_button sound="_common_sound_button_enter" style="_common_style_corner_bottom_right" id="button_options_page_preview" />
+      </plane>
+      <template_ref id="template_ref_delete_preview" template="template_delete_confirm" />
     </page>
     <page id="page_qr">
-      <plane style="style_plane_black" id="plane_black_page_qr">
+      <plane style="style_plane_dim" id="plane_dim_page_qr">
         <layout_hint size="960, 544" />
       </plane>
-      <plane style="_common_default_style_plane" texture="_common_texture_transparent" id="plane_camera_page_qr">
-        <layout_hint size="800, 450" pos="0, 12" />
+      <plane style="_common_style_plane_transparent" id="plane_panel_page_qr">
+        <layout_hint size="700, 500" />
+        <plane texture="_common_texture_dialog_frame"><layout_hint adjust="1, 1" /></plane>
+        <plane style="_common_style_plane_dialog" texture="_common_texture_dialog_fill_white"><layout_hint adjust="1, 1" /></plane>
+        <text style="style_text_ftp_title" id="text_title_page_qr">
+          <layout_hint size="640, 44" pos="0, 210" />
+        </text>
+        <plane texture="_common_texture_ruled_line">
+          <layout_hint size="640, 2" pos="0, 180" />
+        </plane>
+        <plane style="style_plane_black">
+          <layout_hint size="552, 312" pos="0, 10" />
+        </plane>
+        <plane style="_common_default_style_plane" texture="_common_texture_transparent" id="plane_camera_page_qr">
+          <layout_hint size="544, 306" pos="0, 10" />
+        </plane>
+        <plane style="style_plane_qr_frame" id="plane_qr_top_left_x"><layout_hint size="28, 4" pos="-101, 125" /></plane>
+        <plane style="style_plane_qr_frame" id="plane_qr_top_left_y"><layout_hint size="4, 28" pos="-113, 113" /></plane>
+        <plane style="style_plane_qr_frame" id="plane_qr_top_right_x"><layout_hint size="28, 4" pos="101, 125" /></plane>
+        <plane style="style_plane_qr_frame" id="plane_qr_top_right_y"><layout_hint size="4, 28" pos="113, 113" /></plane>
+        <plane style="style_plane_qr_frame" id="plane_qr_bottom_left_x"><layout_hint size="28, 4" pos="-101, -105" /></plane>
+        <plane style="style_plane_qr_frame" id="plane_qr_bottom_left_y"><layout_hint size="4, 28" pos="-113, -93" /></plane>
+        <plane style="style_plane_qr_frame" id="plane_qr_bottom_right_x"><layout_hint size="28, 4" pos="101, -105" /></plane>
+        <plane style="style_plane_qr_frame" id="plane_qr_bottom_right_y"><layout_hint size="4, 28" pos="113, -93" /></plane>
+        <text style="style_text_ftp_info" id="text_status_page_qr">
+          <layout_hint size="640, 30" pos="0, -167" />
+        </text>
+        <button style="style_button_option_single" id="button_back_page_qr">
+          <layout_hint size="240, 52" pos="0, -217" />
+          <text style="style_text_ftp_activity" id="text_cancel_page_qr"><layout_hint size="205, 48" /></text>
+        </button>
       </plane>
-      <plane style="style_plane_qr_frame" id="plane_frame_page_qr">
-        <layout_hint size="270, 270" pos="0, 18" />
-      </plane>
-      <text style="style_text_qr_status" id="text_status_page_qr">
-        <layout_hint size="760, 38" pos="0, -220" />
-      </text>
-      <corner_button sound="_common_sound_button_back" style="_common_style_corner_bottom_left" id="button_back_page_qr" />
     </page>
     <page id="page_text_input">
       <plane style="style_plane_dim" id="plane_dim_page_text_input">
@@ -483,6 +562,9 @@
   </pagetable>
 
   <styletable>
+    <style_button sound="_common_sound_button_enter" bg_obj="plane_obj1" id="style_button_music_thumbnail">
+      <planeobj texture0="_common_texture_transparent" id="plane_obj1" />
+    </style_button>
     <style_button sound="_common_sound_button_enter" bottom_margin="12" right_margin="20" top_margin="12" left_margin="20" label_obj="label_obj1" bg_obj="plane_obj1" glow_obj="plane_obj2" id="style_button_option_single">
       <planeobj texture0="_common_texture_option_menu_button_single" id="plane_obj1" />
       <textobj font_size="28" bold="1" ellipsis="1" align_y="1" align_x="1" id="label_obj1" />
@@ -563,7 +645,7 @@
     <style_plane color="0.08, 0.08, 0.10, 0.92" planeobj="plane_obj1" id="style_plane_selection_bar">
       <planeobj id="plane_obj1" />
     </style_plane>
-    <style_plane color="0.20, 0.58, 1, 0.78" planeobj="plane_obj1" id="style_plane_selection_mark">
+    <style_plane color="0.20, 0.58, 1, 0" planeobj="plane_obj1" id="style_plane_selection_mark">
       <planeobj texture0="_common_texture_list_glow_70px" blend="2" id="plane_obj1" />
     </style_plane>
     <style_plane color="1, 1, 1, 0.94" planeobj="plane_obj1" id="style_plane_glyph">
@@ -598,7 +680,7 @@
       <planeobj texture0="_common_texture_progressbar_slider_glow" color="0.45, 0.80, 1, 1" scale_mode_x="1" scale_mode_y="1" scale_value="0.5, 0.5" id="plane_obj3" />
       <planeobj scale_mode_y="1" scale_mode_x="1" texture0="_common_texture_progressbar_slider" scale_value="0.5, 0.5" id="plane_obj2" />
     </style_progressbar_touch>
-    <style_plane color="1, 1, 1, 0.20" planeobj="plane_obj1" id="style_plane_qr_frame">
+    <style_plane color="1, 1, 1, 1" planeobj="plane_obj1" id="style_plane_qr_frame">
       <planeobj id="plane_obj1" />
     </style_plane>
 
@@ -618,6 +700,12 @@
     <style_text textobj="text_obj1" id="style_text_settings_preview_body">
       <textobj font_size="22" align_y="1" align_x="1" word_wrap="1" max_line_count="4" line_pitch="28" font_color="0.82, 0.85, 0.9, 1" id="text_obj1" />
     </style_text>
+    <style_text textobj="text_obj1" id="style_text_diagnostic_column">
+      <textobj font_size="15" align_y="2" align_x="1" line_pitch="26" max_line_count="12" font_color="0.88, 0.92, 1, 1" id="text_obj1" />
+    </style_text>
+    <style_text textobj="text_obj1" id="style_text_diagnostic_body">
+      <textobj font_size="16" align_y="2" align_x="0" line_pitch="26" max_line_count="12" font_color="0.90, 0.93, 1, 1" id="text_obj1" />
+    </style_text>
     <style_text textobj="text_obj1" id="style_text_input_title">
       <textobj font_size="28" bold="1" align_y="1" align_x="1" font_color="1, 1, 1, 1" id="text_obj1" />
     </style_text>
@@ -635,6 +723,9 @@
     </style_text>
     <style_text textobj="text_obj1" id="style_text_info_title">
       <textobj font_size="30" bold="1" align_y="1" align_x="0" ellipsis="1" font_color="1, 1, 1, 1" id="text_obj1" />
+    </style_text>
+    <style_text textobj="text_obj1" id="style_text_delete_names">
+      <textobj font_size="22" align_y="1" align_x="0" max_line_count="5" ellipsis="1" font_color="0.82, 0.85, 0.9, 1" id="text_obj1" />
     </style_text>
     <style_text textobj="text_obj1" id="style_text_info_details">
       <textobj font_size="22" align_y="2" align_x="0" word_wrap="1" max_line_count="6" ellipsis="1" font_color="0.82, 0.85, 0.9, 1" id="text_obj1" />
@@ -659,9 +750,6 @@
     </style_text>
     <style_text textobj="text_obj1" id="style_text_alpha_letter">
       <textobj font_size="34" bold="1" align_y="1" align_x="1" font_color="1, 1, 1, 1" id="text_obj1" />
-    </style_text>
-    <style_text textobj="text_obj1" id="style_text_qr_status">
-      <textobj font_size="22" bold="1" align_y="1" align_x="1" ellipsis="1" font_color="1, 1, 1, 1" id="text_obj1" />
     </style_text>
     <style_text textobj="text_obj1" id="style_text_preview_title">
 	  <textobj font_size="18" align_y="1" align_x="1" ellipsis="1" font_color="1, 1, 1, 1" id="text_obj1" />
@@ -701,6 +789,31 @@
   </styletable>
 
   <templatetable>
+    <template fast_open="1" id="template_delete_confirm">
+      <plane style="_common_style_plane_transparent" id="plane_delete_overlay">
+        <layout_hint size="960, 544" />
+      <plane style="style_plane_dim"><layout_hint size="960, 544" /></plane>
+      <plane style="_common_style_plane_transparent">
+        <layout_hint size="740, 380" />
+        <plane texture="_common_texture_dialog_frame"><layout_hint adjust="1, 1" /></plane>
+        <plane style="_common_style_plane_dialog" texture="_common_texture_dialog_fill_white"><layout_hint adjust="1, 1" /></plane>
+        <text style="style_text_ftp_title" id="text_delete_title"><layout_hint size="670, 44" pos="0, 142" /></text>
+        <plane style="_common_default_style_plane" id="plane_delete_trash"><layout_hint size="72, 72" pos="-222, 58" /></plane>
+        <text style="style_text_ftp_activity" id="text_delete_count"><layout_hint size="180, 34" pos="-222, 3" /></text>
+        <text style="style_text_delete_names" id="text_delete_names"><layout_hint size="445, 125" pos="94, 58" /></text>
+        <text style="style_text_ftp_activity" id="text_delete_warning"><layout_hint size="630, 32" pos="0, -69" /></text>
+        <button style="style_button_option_single" id="button_delete_confirm">
+          <layout_hint size="235, 60" pos="-133, -134" />
+          <text style="style_text_ftp_activity" id="text_delete_confirm_label"><layout_hint size="205, 48" /></text>
+        </button>
+        <button style="style_button_option_single" id="button_delete_cancel">
+          <layout_hint size="235, 60" pos="133, -134" />
+          <text style="style_text_ftp_activity" id="text_delete_cancel_label"><layout_hint size="205, 48" /></text>
+        </button>
+      </plane>
+      </plane>
+    </template>
+
     <template fast_open="1" id="template_option_menu_base">
       <button sound="_common_sound_button_back" style="_common_default_style_button_transparent" id="button_option_menu_close">
         <layout_hint size="960, 544" />
@@ -738,6 +851,11 @@
       </button>
     </template>
 
+    <template fast_open="1" id="template_diagnostic_byte_column">
+      <text style="style_text_diagnostic_column" id="text_diagnostic_byte_column">
+        <layout_hint size="32, 324" />
+      </text>
+    </template>
     <template fast_open="1" id="template_top_title_bar">
       <plane style="_common_style_plane_transparent" id="plane_top">
         <layout_hint align="0, 2" size="960, 64" pos="0, 240" />
@@ -772,6 +890,9 @@
 		  <plane texture="_common_texture_transparent" id="plane_theme_preview">
 			<layout_hint size="91.8, 63" pos="-364.1, 0" />
 		  </plane>
+          <check_box id="check_box_file_selection">
+            <layout_hint size="56, 56" pos="374, 0" />
+          </check_box>
         </image_button>
         <!-- Used by Settings choices; browser rows keep it hidden. -->
         <plane style="_common_default_style_plane" texture="_common_texture_transparent" id="plane_list_item_check">
@@ -812,10 +933,23 @@
       </list_item>
     </template>
 
-    <template fast_open="1" id="template_list_view_generic">
+    <template fast_open="1" id="template_music_genius_band">
+      <plane style="_common_default_style_plane" texture="_common_texture_transparent" id="plane_music_genius_band">
+        <layout_hint size="374, 16" />
+      </plane>
+    </template>
+    <template fast_open="1" id="template_list_view_native">
       <list_view style="style_list_view_generic" id="list_view_generic">
         <layout_hint align="0, 1" size="960, 448" pos="0, -272" />
       </list_view>
+    </template>
+    <template fast_open="1" id="template_list_view_generic">
+      <plane style="_common_style_plane_transparent" id="plane_navigation_frame">
+        <layout_hint size="960, 544" />
+        <list_view style="style_list_view_generic" id="list_view_generic">
+          <layout_hint align="0, 1" size="960, 448" pos="0, -272" />
+        </list_view>
+      </plane>
     </template>
   </templatetable>
 
@@ -849,6 +983,7 @@
     <texture src="ui/folder_new.png" type="texture/png" id="tex_new_folder" />
     <texture src="ui/folder_open_new.png" type="texture/png" id="tex_new_open_folder" />
     <texture src="ui/trash_new.png" type="texture/png" id="tex_new_trash" />
+    <texture src="ui/history.png" type="texture/png" id="tex_ui_history" />
     <texture src="texture/buttons/cross.png" type="texture/png" id="tex_button_cross" />
     <texture src="texture/buttons/circle.png" type="texture/png" id="tex_button_circle" />
     <texture src="texture/buttons/triangle.png" type="texture/png" id="tex_button_triangle" />

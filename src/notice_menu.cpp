@@ -4,6 +4,8 @@
 #include "common.h"
 #include "settings.h"
 #include "notice_menu.h"
+#include "core/update_version.h"
+#include "core/install.h"
 
 using namespace paf;
 
@@ -97,6 +99,17 @@ AboutMenu::AboutMenu(ui::Widget *parentRoot) : m_parentRoot(parentRoot)
 	theme::ApplyBackground(m_root->FindChild(plane_base_bg_page_about));
 	SetString(m_root->FindChild(text_top), msg_set_about);
 	SetString(m_root->FindChild(text_about_page_about), msg_about_text);
+	FmBuildInfo build = {};
+	fmReadBuildInfo("app0:" FM_BUILD_FILE, &build);
+	paf::wstring about = g_appPlugin->GetString(msg_about_text);
+	if (build.build[0]) {
+		paf::wstring buildText;
+		common::Utf8ToUtf16(paf::string(build.build), &buildText);
+		about += L"\n\n";
+		about += g_appPlugin->GetString(msg_self_build_label);
+		about += L": "; about += buildText;
+		m_root->FindChild(text_about_page_about)->SetString(about);
+	}
 
 	ui::Widget *back = m_root->FindChild(button_back_page_about);
 	back->SetKeycode(inputdevice::pad::Data::PAD_ESCAPE);

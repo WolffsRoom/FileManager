@@ -48,8 +48,23 @@ namespace {
 	}
 }
 
+void MusicMenu::Open(ui::Widget *parentRoot, const paf::vector<paf::string> &paths, int32_t index)
+{
+	if (index < 0 || index >= (int32_t)paths.size()) return;
+	if (s_minimizedPlayer && !s_minimizedPlayer->m_closing)
+	{
+		MusicMenu *menu = s_minimizedPlayer;
+		menu->m_parentRoot = parentRoot;
+		menu->m_paths = paths;
+		menu->Play(index);
+		RestoreMinimized();
+		return;
+	}
+	new MusicMenu(parentRoot, paths, index);
+}
+
 MusicMenu::MusicMenu(ui::Widget *parentRoot, const paf::vector<paf::string> &paths, int32_t index) :
-	m_parentRoot(parentRoot), m_paths(paths), m_index(index), m_seconds(0), m_frame(0), m_playing(false), m_closing(false), m_seekChanging(false), m_minimized(false), m_minimizePending(false), m_minimizeFrames(0), m_restorePending(false), m_restoreFrames(0), m_waveformVisible(false), m_hasCover(false), m_screenOff(false), m_screenTapTick(0), m_screenTapCount(0)
+	m_parentRoot(parentRoot), m_paths(paths), m_index(index), m_seconds(0), m_frame(0), m_playing(false), m_closing(false), m_seekChanging(false), m_minimized(false), m_minimizePending(false), m_restorePending(false), m_waveformVisible(false), m_hasCover(false), m_screenOff(false), m_screenTapTick(0), m_screenTapCount(0)
 {
 	Plugin::PageOpenParam openParam;
 	openParam.graphics_flag = 0x80;
@@ -67,27 +82,21 @@ MusicMenu::MusicMenu(ui::Widget *parentRoot, const paf::vector<paf::string> &pat
 
 	m_cover = m_root->FindChild(plane_cover_page_music);
 	m_coverShadow = m_root->FindChild(plane_cover_shadow_page_music);
+	m_geniusLayer = m_root->FindChild(plane_genius_page_music);
+	m_geniusLayer->Hide(common::transition::Type_Reset);
 	// The old common glow texture produced a white frame around album covers.
 	// Keep the artwork clean, like the native Music application.
 	m_coverShadow->Hide(common::transition::Type_Reset);
-	const uint32_t sliceIds[GenieSlices] = {
-		plane_cover_slice_0_page_music, plane_cover_slice_1_page_music,
-		plane_cover_slice_2_page_music, plane_cover_slice_3_page_music,
-		plane_cover_slice_4_page_music, plane_cover_slice_5_page_music
-	};
-	for (int32_t i = 0; i < GenieSlices; ++i)
-	{
-		m_genie[i] = m_root->FindChild(sliceIds[i]);
-		m_genie[i]->Hide(common::transition::Type_Reset);
-	}
 	graph::PlaneObj *po = static_cast<graph::PlaneObj *>(m_cover->GetDrawObj(ui::Plane::OBJ_PLANE));
 	po->SetScaleMode(graph::PlaneObj::SCALE_ASPECT_SIZE, graph::PlaneObj::SCALE_ASPECT_SIZE);
-	m_title = m_root->FindChild(text_song_page_music);
-	m_artist = m_root->FindChild(text_artist_page_music);
-	m_album = m_root->FindChild(text_album_page_music);
-	m_elapsed = m_root->FindChild(text_elapsed_page_music);
-	m_total = m_root->FindChild(text_total_page_music);
-	m_seekSlider = static_cast<ui::ProgressBarTouch *>(m_root->FindChild(progressbar_seek_page_music));
+	m_controls = m_root->FindChild(plane_controls_page_music);
+	m_transport = m_controls->FindChild(plane_transport_page_music);
+	m_title = m_controls->FindChild(text_song_page_music);
+	m_artist = m_controls->FindChild(text_artist_page_music);
+	m_album = m_controls->FindChild(text_album_page_music);
+	m_elapsed = m_transport->FindChild(text_elapsed_page_music);
+	m_total = m_transport->FindChild(text_total_page_music);
+	m_seekSlider = static_cast<ui::ProgressBarTouch *>(m_transport->FindChild(progressbar_seek_page_music));
 	m_seekSlider->SetMinValue(0.0f);
 	m_seekSlider->SetMaxValue(100.0f);
 	m_seekSlider->AddEventCallback(ui::ProgressBarTouch::CB_PROGRESSBAR_CHANGED,
@@ -95,7 +104,7 @@ MusicMenu::MusicMenu(ui::Widget *parentRoot, const paf::vector<paf::string> &pat
 	{
 		reinterpret_cast<MusicMenu *>(userdata)->OnSeekChanged();
 	}, this);
-	m_waveform = m_root->FindChild(plane_waveform_page_music);
+	m_waveform = m_controls->FindChild(plane_waveform_page_music);
 	const uint32_t waveIds[WaveBars] = {
 		plane_wave_00_page_music, plane_wave_01_page_music, plane_wave_02_page_music, plane_wave_03_page_music,
 		plane_wave_04_page_music, plane_wave_05_page_music, plane_wave_06_page_music, plane_wave_07_page_music,
@@ -110,7 +119,7 @@ MusicMenu::MusicMenu(ui::Widget *parentRoot, const paf::vector<paf::string> &pat
 	};
 	for (int32_t i = 0; i < WaveBars; ++i)
 	{
-		m_waveBars[i] = m_root->FindChild(waveIds[i]);
+		m_waveBars[i] = m_waveform->FindChild(waveIds[i]);
 		m_waveLevels[i] = 0.0f;
 	}
 	m_waveform->Hide(common::transition::Type_Reset);
@@ -122,9 +131,9 @@ MusicMenu::MusicMenu(ui::Widget *parentRoot, const paf::vector<paf::string> &pat
 	{
 		reinterpret_cast<MusicMenu *>(userdata)->OnScreenTap();
 	}, this);
-	m_playButton = m_root->FindChild(button_play_page_music);
-	m_playGlyph = m_root->FindChild(glyph_play_page_music);
-	m_pauseGlyph = m_root->FindChild(glyph_pause_page_music);
+	m_playButton = m_transport->FindChild(button_play_page_music);
+	m_playGlyph = m_playButton->FindChild(glyph_play_page_music);
+	m_pauseGlyph = m_playButton->FindChild(glyph_pause_page_music);
 
 	m_playGlyph->Hide(common::transition::Type_Reset);
 	ui::Widget *options = m_root->FindChild(button_options_page_music);
@@ -144,19 +153,23 @@ MusicMenu::MusicMenu(ui::Widget *parentRoot, const paf::vector<paf::string> &pat
 	AddKey(m_root->FindChild(button_back_page_music), inputdevice::pad::Data::PAD_ESCAPE,
 	[](int32_t type, ui::Handler *self, ui::Event *e, void *userdata)
 	{
-		reinterpret_cast<MusicMenu *>(userdata)->Close();
+		MusicMenu *menu = static_cast<MusicMenu *>(userdata);
+		if (settings::Get().autoMinimizeMusic && musicIsPlaying() && !musicIsPaused())
+			menu->ListenInBackground();
+		else
+			menu->Close();
 	}, this);
 	AddKey(m_playButton, inputdevice::pad::Data::PAD_ENTER,
 	[](int32_t type, ui::Handler *self, ui::Event *e, void *userdata)
 	{
 		reinterpret_cast<MusicMenu *>(userdata)->TogglePause();
 	}, this);
-	AddKey(m_root->FindChild(button_prev_page_music), inputdevice::pad::Data::PAD_L,
+	AddKey(m_transport->FindChild(button_prev_page_music), inputdevice::pad::Data::PAD_L,
 	[](int32_t type, ui::Handler *self, ui::Event *e, void *userdata)
 	{
 		reinterpret_cast<MusicMenu *>(userdata)->Step(-1);
 	}, this);
-	AddKey(m_root->FindChild(button_next_page_music), inputdevice::pad::Data::PAD_R,
+	AddKey(m_transport->FindChild(button_next_page_music), inputdevice::pad::Data::PAD_R,
 	[](int32_t type, ui::Handler *self, ui::Event *e, void *userdata)
 	{
 		reinterpret_cast<MusicMenu *>(userdata)->Step(1);
@@ -229,52 +242,105 @@ void MusicMenu::ShowCover(const char *path, int32_t type, int32_t offset, int32_
 	if (!m_hasCover)
 	{
 		// Use the real file-type artwork, not the monochrome corner glyph.
-		tex = g_appPlugin->GetTexture(tex_file_icon_music);
+		tex = g_appPlugin->GetTexture(tex_ui_musical);
 	}
 	m_cover->SetSize(m_hasCover ? 374.0f : 176.0f, m_hasCover ? 370.0f : 176.0f, 0.0f);
 	m_cover->SetTexture(tex, 0, 0);
 	m_coverSurface = tex;
-	for (int32_t i = 0; i < GenieSlices; ++i)
-	{
-		m_genie[i]->SetTexture(tex, 0, 0);
-		graph::PlaneObj *slice = static_cast<graph::PlaneObj *>(m_genie[i]->GetDrawObj(ui::Plane::OBJ_PLANE));
-		if (slice) slice->SetTexRegion(math::v4(0.0f, (float)i / GenieSlices, 1.0f, 1.0f / GenieSlices));
-	}
 }
 
 void MusicMenu::StartGenie(bool expanding)
 {
-	static const float sourceY[GenieSlices] = { 160.0f, 98.0f, 36.0f, -26.0f, -88.0f, -150.0f };
-	const float miniX = -428.0f;
-	const float miniY = 208.0f;
-	m_cover->Hide(common::transition::Type_Reset);
+	m_musicAnimation = settings::Get().musicAnimation;
+	m_cover->Show(common::transition::Type_Reset);
 	m_coverShadow->Hide(common::transition::Type_Reset);
-	for (int32_t i = 0; i < GenieSlices; ++i)
+	m_controls->Hide(common::transition::Type_Reset);
+	if (m_musicAnimation == settings::Music_Genius)
 	{
-		ui::Widget *slice = m_genie[i];
-		const float bend = (float)(i - 2) * 2.6f;
-		const float duration = 0.38f + (expanding ? (GenieSlices - 1 - i) : i) * 0.035f;
-		if (expanding)
+		if (PrepareGenius())
 		{
-			slice->SetPos(miniX + bend, miniY - i * 1.5f, 0.0f);
-			slice->SetScale(0.12f, 0.12f, 1.0f);
-			slice->SetColor(1.0f, 1.0f, 1.0f, 0.35f);
-			slice->Show(common::transition::Type_Reset);
-			slice->SetPos(-260.0f, sourceY[i], 0.0f, new Timer(duration, Timer::FUNC_BACK_OUT));
-			slice->SetScale(1.0f, 1.0f, 1.0f, new Timer(duration, Timer::FUNC_BACK_OUT));
-			slice->SetColor(1.0f, 1.0f, 1.0f, 1.0f, new Timer(duration * 0.72f, Timer::FUNC_SINE_OUT));
+			m_cover->Hide(common::transition::Type_Reset);
+			m_geniusLayer->Show(common::transition::Type_Reset);
 		}
-		else
-		{
-			slice->SetPos(-260.0f, sourceY[i], 0.0f);
-			slice->SetScale(1.0f, 1.0f, 1.0f);
-			slice->SetColor(1.0f, 1.0f, 1.0f, 1.0f);
-			slice->Show(common::transition::Type_Reset);
-			slice->SetPos(miniX + bend, miniY - i * 1.5f, 0.0f, new Timer(duration, Timer::FUNC_BACK_IN));
-			slice->SetScale(0.12f, 0.12f, 1.0f, new Timer(duration, Timer::FUNC_BACK_IN));
-			slice->SetColor(1.0f, 1.0f, 1.0f, 0.30f, new Timer(duration * 0.86f, Timer::FUNC_SINE_IN));
-		}
+		else m_musicAnimation = settings::Music_Normal;
 	}
+	m_genieStarted = sceKernelGetProcessTimeWide();
+	AnimateGenie(0.0f, expanding);
+}
+
+bool MusicMenu::PrepareGenius()
+{
+	if (!m_coverSurface.get()) return false;
+	for (unsigned i = 0; i < GeniusBands; ++i)
+	{
+		if (!m_geniusBands[i])
+		{
+			const int children = m_geniusLayer->GetChildrenNum();
+			Plugin::TemplateOpenParam param;
+			g_appPlugin->TemplateOpen(m_geniusLayer, template_music_genius_band, param);
+			if (m_geniusLayer->GetChildrenNum() <= children) return false;
+			m_geniusBands[i] = m_geniusLayer->GetChild(children);
+		}
+		ui::Widget *band = m_geniusBands[i];
+		band->SetTexture(m_coverSurface, 0, 0);
+		graph::PlaneObj *plane = static_cast<graph::PlaneObj *>(band->GetDrawObj(ui::Plane::OBJ_PLANE));
+		if (!plane) return false;
+		plane->SetScaleMode(graph::PlaneObj::SCALE_SIZE, graph::PlaneObj::SCALE_SIZE);
+		plane->SetTexRegion(math::v4(0.0f, (float)i / GeniusBands, 1.0f, 1.0f / GeniusBands));
+	}
+	return true;
+}
+
+void MusicMenu::AnimateGeniusBands(float collapse)
+{
+	float width = m_hasCover ? 374.0f : 176.0f;
+	float height = m_hasCover ? 370.0f : 176.0f;
+	float miniWidth = m_hasCover ? 48.0f : 40.0f, miniHeight = miniWidth;
+	const float aspect = (float)m_coverSurface->GetWidth() / m_coverSurface->GetHeight();
+	if (aspect > width / height) height = width / aspect;
+	else width = height * aspect;
+	if (aspect > 1.0f) miniHeight /= aspect;
+	else miniWidth *= aspect;
+
+	const float centerY = 6.0f + 202.0f * collapse;
+	const float bandHeight = (height + (miniHeight - height) * collapse) / GeniusBands;
+	for (unsigned i = 0; i < GeniusBands; ++i)
+	{
+		const float row = (i + 0.5f) / GeniusBands;
+		const float taper = collapse + (0.5f - row) * 2.0f * collapse * (1.0f - collapse);
+		const float x = -260.0f - 168.0f * taper;
+		const float y = centerY + (GeniusBands * 0.5f - i - 0.5f) * bandHeight;
+		m_geniusBands[i]->SetPos(x, y, 0.0f);
+		m_geniusBands[i]->SetSize(width + (miniWidth - width) * taper,
+			bandHeight + 0.25f * collapse * (1.0f - collapse), 0.0f);
+	}
+}
+
+void MusicMenu::AnimateGenie(float progress, bool expanding)
+{
+	const float eased = progress * progress * (3.0f - 2.0f * progress);
+	const float collapse = expanding ? 1.0f - eased : eased;
+	const float bend = 38.0f * collapse * (1.0f - collapse);
+	const float fullSize = m_hasCover ? 374.0f : 176.0f;
+	const float miniScale = (m_hasCover ? 48.0f : 40.0f) / fullSize;
+	const float scale = 1.0f + (miniScale - 1.0f) * collapse;
+	if (m_musicAnimation == settings::Music_Genius)
+		AnimateGeniusBands(collapse);
+	else if (m_musicAnimation == settings::Music_Fade)
+	{
+		m_cover->SetPos(-260.0f, 6.0f, 0.0f);
+		m_cover->SetScale(1.0f, 1.0f, 1.0f);
+		m_cover->SetColor(1.0f, 1.0f, 1.0f, 1.0f - collapse);
+	}
+	else
+	{
+		m_cover->SetPos(-260.0f - 168.0f * collapse - bend, 6.0f + 202.0f * collapse, 0.0f);
+		m_cover->SetScale(scale, scale, 1.0f);
+		m_cover->SetColor(1.0f, 1.0f, 1.0f, 1.0f);
+	}
+	const float alpha = 0.92f * (expanding ? progress : 1.0f - progress);
+	const theme::Info &color = theme::At(settings::Get().theme);
+	m_background->SetColor(color.bg[0], color.bg[1], color.bg[2], alpha);
 }
 
 void MusicMenu::Play(int32_t index)
@@ -291,6 +357,12 @@ void MusicMenu::Play(int32_t index)
 		SetText(m_artist, Utf8(msg_preview_error).c_str());
 		SetText(m_album, "");
 		m_playing = false;
+		m_seconds = 0;
+		SetText(m_total, "00:00");
+		SetText(m_elapsed, "00:00");
+		m_seekSlider->SetValue(0.0f, false);
+		m_pauseGlyph->Hide(common::transition::Type_Reset);
+		m_playGlyph->Show(common::transition::Type_Reset);
 		ShowCover(path, 0, 0, 0);
 		return;
 	}
@@ -375,17 +447,17 @@ void MusicMenu::ToggleWaveform()
 
 void MusicMenu::EnableScreenOff()
 {
-	if (m_screenOff) return;
+	if (m_screenOff || m_minimizePending || m_restorePending) return;
 	m_screenOff = true;
+	m_simpleFrom = m_simpleAmount;
+	m_simpleStarted = sceKernelGetProcessTimeWide();
 	m_screenTapCount = 0;
 	m_screenTapTick = 0;
-	// Fully reset the button's previous hidden/pressed state. PAF otherwise
-	// leaves the fullscreen hit target stale after the first wake-up.
-	m_screenOffButton->Hide(common::transition::Type_Reset);
-	m_screenOffButton->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
+	m_screenOffButton->SetColor(1.0f, 1.0f, 1.0f, m_simpleAmount);
 	m_screenOffButton->Show(common::transition::Type_Reset);
 	m_screenOffButton->SetActivate(true);
-	m_screenOffButton->SetColor(1.0f, 1.0f, 1.0f, 1.0f, new Timer(0.35f, Timer::FUNC_SINE_OUT));
+	m_root->FindChild(button_back_page_music)->Hide(common::transition::Type_Reset);
+	m_root->FindChild(button_options_page_music)->Hide(common::transition::Type_Reset);
 }
 
 void MusicMenu::OnScreenTap()
@@ -401,20 +473,54 @@ void MusicMenu::DisableScreenOff()
 {
 	if (!m_screenOff) return;
 	m_screenOff = false;
+	m_simpleFrom = m_simpleAmount;
+	m_simpleStarted = sceKernelGetProcessTimeWide();
 	m_screenOffButton->SetActivate(false);
-	m_screenOffButton->Hide(common::transition::Type_Reset);
-	m_screenOffButton->SetColor(1.0f, 1.0f, 1.0f, 1.0f);
 	m_screenTapCount = 0;
 	m_screenTapTick = 0;
+}
+
+void MusicMenu::ApplySimpleLayout(float amount)
+{
+	m_simpleAmount = amount;
+	m_screenOffButton->SetColor(1.0f, 1.0f, 1.0f, amount);
+	m_cover->SetColor(1.0f, 1.0f, 1.0f, 1.0f - amount);
+	m_album->SetColor(1.0f, 1.0f, 1.0f, 1.0f - amount);
+	m_root->FindChild(text_top)->SetColor(1.0f, 1.0f, 1.0f, 1.0f - amount);
+	m_controls->SetPos(-210.0f * amount, 15.0f * amount, 0.0f);
+	m_transport->SetPos(0.0f, -35.0f * amount, 0.0f);
+	m_waveform->SetSize(480.0f, 44.0f + 40.0f * amount, 0.0f);
+	m_waveform->SetScale(1.0f + 0.22f * amount, 1.0f, 1.0f);
+	if (!m_screenOff && amount <= 0.0f)
+	{
+		m_screenOffButton->Hide(common::transition::Type_Reset);
+		m_root->FindChild(button_back_page_music)->Show(common::transition::Type_Reset);
+		m_root->FindChild(button_options_page_music)->Show(common::transition::Type_Reset);
+	}
+}
+
+void MusicMenu::UpdateSimpleLayout()
+{
+	if (!m_simpleStarted) return;
+	const uint64_t elapsed = sceKernelGetProcessTimeWide() - m_simpleStarted;
+	const float t = elapsed >= 400000 ? 1.0f : elapsed / 400000.0f;
+	const float ease = t * t * (3.0f - 2.0f * t);
+	const float target = m_screenOff ? 1.0f : 0.0f;
+	ApplySimpleLayout(m_simpleFrom + (target - m_simpleFrom) * ease);
+	if (t == 1.0f) m_simpleStarted = 0;
 }
 
 void MusicMenu::ListenInBackground()
 {
 	if (m_closing || m_minimized || m_minimizePending) return;
+	DisableScreenOff();
+	if (m_simpleStarted)
+	{
+		m_simpleStarted = 0;
+		ApplySimpleLayout(0.0f);
+	}
 	m_minimizePending = true;
-	m_minimizeFrames = 38;
 	StartGenie(false);
-	m_root->SetColor(1.0f, 1.0f, 1.0f, 0.82f, new Timer(0.48f, Timer::FUNC_SINE_IN));
 }
 
 void MusicMenu::OnOptions()
@@ -437,7 +543,11 @@ void MusicMenu::OnOption(int32_t index)
 	if (index == 0) ExportToMusic();
 	else if (index == 1) ListenInBackground();
 	else if (index == 2) ToggleWaveform();
-	else if (index == 3) EnableScreenOff();
+	else if (index == 3)
+	{
+		if (m_screenOff) DisableScreenOff();
+		else EnableScreenOff();
+	}
 }
 
 void MusicMenu::OnSeekChanged()
@@ -454,7 +564,7 @@ void MusicMenu::OnSeekChanged()
 
 bool MusicMenu::HasMinimized()
 {
-	return s_minimizedPlayer != NULL && musicIsPlaying();
+	return s_minimizedPlayer != NULL && musicIsOpen();
 }
 
 intrusive_ptr<graph::Surface> MusicMenu::MinimizedCover()
@@ -473,32 +583,41 @@ void MusicMenu::RestoreMinimized()
 	MusicMenu *menu = s_minimizedPlayer;
 	s_minimizedPlayer = NULL;
 	menu->m_minimized = false;
+	menu->m_minimizePending = false;
 	menu->m_restorePending = true;
-	menu->m_restoreFrames = 40;
 	menu->m_parentRoot->SetActivate(false);
-	menu->m_root->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
 	menu->m_root->Show(common::transition::Type_Reset);
 	menu->m_root->SetActivate(true);
-	menu->m_root->SetColor(1.0f, 1.0f, 1.0f, 1.0f, new Timer(0.36f, Timer::FUNC_SINE_OUT));
 	menu->StartGenie(true);
 }
 
 void MusicMenu::Update()
 {
-	if (m_restorePending && --m_restoreFrames <= 0)
+	if (m_closing) return;
+	UpdateSimpleLayout();
+	float progress = 0.0f;
+	if (m_restorePending || m_minimizePending)
+	{
+		const uint64_t elapsed = sceKernelGetProcessTimeWide() - m_genieStarted;
+		progress = elapsed >= 720000 ? 1.0f : elapsed / 720000.0f;
+		AnimateGenie(progress, m_restorePending);
+	}
+	if (m_restorePending && progress >= 1.0f)
 	{
 		m_restorePending = false;
-		for (int32_t i = 0; i < GenieSlices; ++i) m_genie[i]->Hide(common::transition::Type_Reset);
+		m_geniusLayer->Hide(common::transition::Type_Reset);
 		m_cover->SetPos(-260.0f, 6.0f, 0.0f);
 		m_cover->SetScale(1.0f, 1.0f, 1.0f);
 		m_cover->SetColor(1.0f, 1.0f, 1.0f, 1.0f);
 		m_cover->Show(common::transition::Type_Reset);
+		m_controls->Show(common::transition::Type_Reset);
 		m_coverShadow->Hide(common::transition::Type_Reset);
 		m_root->SetActivate(true);
 	}
-	if (m_minimizePending && --m_minimizeFrames <= 0)
+	if (m_minimizePending && progress >= 1.0f)
 	{
 		m_minimizePending = false;
+		m_geniusLayer->Hide(common::transition::Type_Reset);
 		m_minimized = true;
 		s_minimizedPlayer = this;
 		m_root->SetActivate(false);
@@ -554,7 +673,7 @@ void MusicMenu::UpdateWaveform()
 		if (target > 1.0f) target = 1.0f;
 		const float response = target > m_waveLevels[i] ? 0.52f : 0.16f;
 		m_waveLevels[i] += (target - m_waveLevels[i]) * response;
-		m_waveBars[i]->SetSize(3.0f, 3.0f + m_waveLevels[i] * 34.0f, 0.0f);
+		m_waveBars[i]->SetSize(3.0f, 3.0f + m_waveLevels[i] * (34.0f + 42.0f * m_simpleAmount), 0.0f);
 		m_waveBars[i]->SetColor(1.0f, 1.0f, 1.0f, 0.55f + m_waveLevels[i] * 0.45f);
 	}
 }

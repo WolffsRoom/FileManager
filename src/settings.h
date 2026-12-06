@@ -7,6 +7,7 @@
 #define FM_DATA_DIR "ux0:data/FileManager"
 #define FM_BACKGROUND_PATH FM_DATA_DIR "/background.png"
 #define FM_BACKGROUNDS_DIR FM_DATA_DIR "/backgrounds"
+#define FM_CUSTOM_BACKGROUND_DIR FM_DATA_DIR "/background"
 
 namespace settings {
 
@@ -17,6 +18,8 @@ namespace settings {
 		View_Count
 	};
 
+	enum NavigationAnimation { Navigation_Simple, Navigation_Native, Navigation_Slider, Navigation_Count };
+
 	struct Config
 	{
 		int32_t theme;
@@ -26,13 +29,20 @@ namespace settings {
 		int32_t usbDevice;       // -1 asks first; 0 memory, 1 game card, 2 SD2Vita, 3 PSVSD
 		int32_t fontSize;        // 0 Pequeno (22 px), 1 Maior (old Normal, 28 px)
 		int32_t autoDecrypt;     // mount protected application data automatically
-		int32_t sortMode;        // 0 name, 1 date, 2 type
-		int32_t navigation3D;    // 1 original Vita 3D, 0 simple fade
+		int32_t sortMode;        // 0 name, 1 date, 2 type, 3 size
+		int32_t navigation3D;    // NavigationAnimation, saved as navigation_3d
 		int32_t previewOpacity; // 25..90 percent; image/music overlay background
 		int32_t showDetails;     // file type and modification date below file names
 		int32_t showVpkIcons;    // extract and show the package bubble in file lists
 		int32_t customBackground; // combine the selected theme with custom PNGs
+		int32_t showRecent;
+		int32_t manualVolumes;   // show controls for secondary volumes
+		int32_t solidTheme;
+		int32_t autoMinimizeMusic;
+		int32_t musicAnimation;    // MusicAnimation
 	};
+
+	enum MusicAnimation { Music_Normal, Music_Genius, Music_Fade, MusicAnimation_Count };
 
 	float FileFontSize();
 	float PreviewOpacity();

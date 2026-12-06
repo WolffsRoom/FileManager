@@ -28,6 +28,10 @@ if ($browser -notmatch 'InfoMenu::Mode_Archive' -or $browser -notmatch 'OnArchiv
 if ($pt -notmatch 'id="msg_extract_here"') {
     throw 'Extract here localization is missing'
 }
+if ($browser -notmatch 'fs::ListArchive' -or $browser -notmatch 'archiveExtractSelected' -or
+    $browser -notmatch 'SetArchiveBrowseCallback' -or $rco -notmatch 'id="button_browse_page_info"') {
+    throw 'Archives must offer browsing and selective extraction alongside Extract here'
+}
 if (-not (Test-Path (Join-Path $root 'resource/ui/vpk_icon.png'))) {
     throw 'resource/ui/vpk_icon.png is missing'
 }

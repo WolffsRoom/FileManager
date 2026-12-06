@@ -42,13 +42,8 @@ namespace dialog
 		uint32_t button1TextHashref,
 		uint32_t button2TextHashref);
 
-	void OpenTwoButtonIcon(
-		Plugin *workPlugin,
-		const wchar_t *titleText,
-		const wchar_t *messageText,
-		uint32_t button1TextHashref,
-		uint32_t button2TextHashref,
-		paf::intrusive_ptr<paf::graph::Surface> texture);
+	bool OpenDelete(Plugin *workPlugin, ui::Widget *parent, const paf::vector<paf::string> &paths,
+		ui::Widget *overlay = NULL, ui::Widget *underlay = NULL);
 
 	void OpenThreeButton(
 		Plugin *workPlugin,

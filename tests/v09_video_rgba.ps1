@@ -15,17 +15,15 @@ if ($cmake -notmatch 'libSceAvPlayerWebMAF_stub\.a' -or
     $cmake -notmatch 'libSceAvPlayerPSVitaRGBA8888\.suprx') {
     throw 'RGBA module or import stub is not part of the build/package'
 }
-if ($source -notmatch 'autoStart\s*=\s*SCE_FALSE' -or
-    $source -notmatch 'eventReplacement\.eventCallback\s*=\s*PlayerEvent') {
-    throw 'AvPlayer is not initialized through the READY event lifecycle'
-}
-if ($source -notmatch 'SCE_AVPLAYER_STATE_READY' -or
-    $source -notmatch 'sceAvPlayerStart\(') {
-    throw 'READY does not explicitly start playback'
+if ($source -notmatch 'autoStart\s*=\s*SCE_TRUE' -or
+    $source -notmatch 'sceAvPlayerIsActive\(' -or
+    $source -match 'sceAvPlayerStart\(') {
+    throw 'Native AvPlayer must auto-start and wait for active playback'
 }
 if ($source -notmatch 'sceAvPlayerGetVideoData\(' -or
     $source -notmatch 'ImageMode_RGBA8888' -or
-    $source -notmatch 'm_rgba' -or
+    $source -notmatch 'chroma = luma \+ pitch \* height' -or
+    $source -notmatch 'm_frame->Copy\(' -or
     $source -match 'sceAvPlayerPostInit\(') {
     throw 'Native YUV frames are not converted to the RGBA presentation surface'
 }

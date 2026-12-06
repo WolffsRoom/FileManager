@@ -6,6 +6,7 @@
 
 #include "core/fs.h"
 #include "core/download.h"
+#include "core/selection_hold.h"
 
 /**
  * The main screen: devices first, then folders, each level on its own list view
@@ -18,7 +19,8 @@ public:
 
 	enum Action
 	{
-		Action_Select,
+		Action_HexViewer = 100,
+		Action_Select = 0,
 		Action_ClearSelection,
 		Action_Copy,
 		Action_Move,
@@ -28,7 +30,7 @@ public:
 		Action_NewFolder,
 		Action_Info,
 		Action_Settings,
-		Action_More,
+		Action_FileOptions,
 		Action_AddShortcut,
 		Action_RemoveShortcut,
 		Action_Ftp,
@@ -43,7 +45,17 @@ public:
 		Action_CompressZip,
 		Action_ExportMedia,
 		Action_InstallFolder,
-		Action_RefreshLiveArea
+		Action_RefreshLiveArea,
+		Action_SortSize,
+		Action_Sha1,
+		Action_InstallMarked,
+		Action_InstallQueue,
+		Action_ExtractArchiveMembers = 110,
+		Action_FileTools,
+		Action_Connections,
+		Action_QuickBack,
+		Action_SortBack,
+		Action_ToolsBack
 	};
 
 	enum PendingDialog
@@ -51,8 +63,9 @@ public:
 		Pending_None,
 		Pending_ConfirmDelete,
 		Pending_ConfirmInstall,
+		Pending_ConfirmInstallQueue,
+		Pending_Sha1,
 		Pending_QrOpen,
-		Pending_QrInstall,
 		Pending_RenameConflict,
 		Pending_Operation,
 		Pending_Message,
@@ -76,10 +89,12 @@ public:
 			// Match the initial File Manager on every page. Stop() resets a
 			// recycled cell before its next Popup1 so transforms never stack.
 			param.list_item->Show(paf::common::transition::Type_Popup1);
+			m_parent->StartRowSelection(param);
 		}
 
 		void Stop(StopParam &param)
 		{
+			m_parent->StopRowSelection(param.list_item);
 			// ListView recycles rows. Reset the completed animation before the
 			// same cell is started again so Popup1 never accumulates per scroll.
 			param.list_item->Hide(paf::common::transition::Type_Reset);
@@ -96,9 +111,18 @@ public:
 		paf::string logicalPath;    // original path while a protected PFS is mounted
 		bool ownsMount;
 		bool ownsPsarc;
+		BrowserPage *archiveRoot;   // the oldest page of this open archive
+		ArchiveIndex *archiveIndex; // owned only by archiveRoot
+		bool archiveOutputAdded;
+		paf::string archiveSubpath;
 		fs::EntryList all;          // owns the entries
 		fs::EntryList entries;      // shown: all, or the search matches
+		paf::vector<paf::ui::Widget *> liveRows; // actual rendered buttons, including initial cells
+		paf::ui::Widget *frame;     // the list itself in native mode
 		paf::ui::ListView *list;
+		bool nativeBackPlane;
+		bool nativeGeometryDirty;
+		bool selectionSpace;
 		uint32_t cellCount;
 		int32_t focused;
 		int32_t opened;             // row whose folder is open above this page
@@ -114,7 +138,8 @@ public:
 	/** Worker-thread side of opening or refreshing a page. */
 	void LoadPage(BrowserPage *page, bool refresh);
 	/** Commit ListView changes on the real PAF UI frame; I/O is done by LoadJob. */
-	void CommitLoad(BrowserPage *page, fs::EntryList *fresh, int32_t result);
+	void CommitLoad(BrowserPage *page, fs::EntryList *fresh, int32_t result, bool refresh);
+	void CommitVpkIcon(uint64_t key, const void *png, uint32_t size);
 
 	/** Worker-thread side of a file operation. */
 	void RunOperation();
@@ -134,6 +159,8 @@ public:
 	void DoActionPublic(Action action);
 	void OnInstallAnswer(bool accepted);
 	void OnArchiveAnswer(bool accepted);
+	bool PrepareArchiveExtraction(const paf::string &path);
+	void ExtractArchiveSelection(BrowserPage *page);
 	void OnBackgroundInstallChoice(int32_t choice);
 	void OnSearch();
 	void FilterSearch(bool finishEditing);
@@ -146,12 +173,14 @@ public:
 	void SetSearchVisible(bool visible);
 	bool CloseSearch();
 	void CloseSearchForNavigation();
-	void SetRowIcon(BrowserPage *page, int32_t index);
+	void SetRowIcon(BrowserPage *page, int32_t index, paf::ui::Widget *button = NULL);
+	void OpenVpkInstallInfo(BrowserPage *page, int32_t index, const paf::string &path);
 	void UpdateFtpIndicator();
 	void OnPreviewChanged();
 
 	/** The theme changed in the settings page. */
 	void ApplySettings();
+	static bool VolumeBusy(const char *path, void *userdata);
 	void UpdateBackground();
 	void UpdateAlphaIndex();
 	void ToggleAlphaIndex();
@@ -159,27 +188,39 @@ public:
 
 private:
 
-	void PushPage(const paf::string &path, bool forceDecrypt = false, bool ownsPsarc = false);
+	void PushPage(const paf::string &path, bool forceDecrypt = false, bool ownsPsarc = false, bool browseArchive = false);
 	bool PopPage();
 	void FreePage(BrowserPage *page);
+	void CreatePageList(BrowserPage *page);
+	void EnsurePageLayout(BrowserPage *page, bool rebuild = false);
+	void DestroyPageList(BrowserPage *page);
+	void RevealPage(BrowserPage *page, int direction);
+	void UpdateNavigation();
 	void Refresh();
 	BrowserPage *Top() { return m_pages.back(); }
 	void UpdateChrome();
 	void OpenPreview(int32_t index);
-	void FillFileItem(BrowserPage *page, paf::ui::Widget *button, fs::Entry *entry);
+	void FillFileItem(paf::ui::Widget *button, fs::Entry *entry);
 	void FillRootItem(BrowserPage *page, paf::ui::Widget *button, fs::Entry *entry);
 	void ApplyRowHighlight(BrowserPage *page, int32_t index, paf::ui::Widget *button);
+	void StartRowSelection(ListViewCb::StartParam &param);
+	void StopRowSelection(paf::ui::ListItem *item);
+	void ForgetRow(paf::ui::Widget *button);
+	void BeginRowTouch(paf::ui::Widget *button);
+	void PollRowTouch();
+	void PumpVpkIcons();
 	void RepaintVisibleRows(BrowserPage *page, paf::ui::Widget *root);
 	paf::intrusive_ptr<paf::graph::Surface> Icon(uint32_t hash);
-	paf::intrusive_ptr<paf::graph::Surface> VpkIcon(const paf::string &path);
+	paf::intrusive_ptr<paf::graph::Surface> VpkIcon(const paf::string &path, const fs::Entry &entry);
 
 	void OnBack();
 	void OnForward();
-	void OpenOptionMenu(bool submenu);
+	enum OptionGroup { Options_Main, Options_Files, Options_Tools, Options_Connections };
+	void OpenOptionMenu(OptionGroup group);
 	void OpenSortMenu();
 	void StartFtp();
 	void ReloadRoot();
-	void OnOptions();
+	void OnOptions(OptionGroup group);
 	void OnItemDecide(paf::ui::Widget *wdg);
 	void RequestItemDecide(int32_t index);
 	void ApplyItemDecide(int32_t index);
@@ -189,6 +230,7 @@ private:
 	void ApplySelectAll();
 	bool AllSelected(const BrowserPage *page) const;
 	void UpdateSelectionToolbar(BrowserPage *page);
+	void UpdateListViewport(BrowserPage *page);
 	void OnOption(int32_t index);
 	void OnDialog(int32_t buttonCode);
 	void RenameTo(const paf::string &name);
@@ -214,7 +256,10 @@ private:
 		Op_CreateZip,
 		Op_ExportMedia,
 		Op_InstallFolder,
-		Op_RefreshLiveArea
+		Op_RefreshLiveArea,
+		Op_Sha1,
+		Op_InstallQueue,
+		Op_SelfUpdate
 	};
 
 	enum UndoType
@@ -242,9 +287,13 @@ private:
 	bool m_backPending;
 	BrowserPage *m_backPage;
 	bool m_markPending;
-	BrowserPage *m_markPage;
-	int32_t m_markIndex;
-	paf::ui::Widget *m_markButton;
+	struct MarkRequest { BrowserPage *page; fs::Entry *entry; int32_t index; paf::ui::Widget *button; };
+	paf::vector<MarkRequest> m_markRequests;
+	paf::ui::Widget *m_longPressButton = NULL;
+	SelectionHold m_touchHold;
+	paf::ui::Widget *m_touchHoldButton = NULL;
+	BrowserPage *m_touchHoldPage = NULL;
+	int32_t m_touchHoldIndex = -1;
 	paf::ui::Widget *m_focusedButton;
 	bool m_selectAllPending;
 	BrowserPage *m_selectAllPage;
@@ -252,6 +301,7 @@ private:
 	BrowserPage *m_itemPage;
 	int32_t m_itemIndex;
 	bool m_optionsPending;
+	OptionGroup m_pendingOptionGroup = Options_Main;
 	bool m_selectButtonPending;
 	bool m_selectionActionPending;
 	Action m_selectionAction;
@@ -267,6 +317,7 @@ private:
 	bool m_alphaTouch;
 	bool m_alphaVisible;
 	bool m_qrDownload;
+	bool m_updateStatusChecked = false;
 	DownloadInfo m_qrInfo;
 	int32_t m_qrInspectResult;
 	int32_t m_alphaCurrent;
@@ -282,13 +333,19 @@ private:
 	uint32_t m_iconCount;
 	struct CachedVpkIcon
 	{
-		paf::string path;
+		uint64_t key;
+		bool pending;
+		uint64_t lastUsed;
 		paf::intrusive_ptr<paf::graph::Surface> tex;
 	};
-	CachedVpkIcon m_vpkIcons[24];
+	CachedVpkIcon m_vpkIcons[32];
 	uint32_t m_vpkIconCount;
+	uint64_t m_vpkIconClock = 0;
+	uint32_t m_vpkIconPoll = 0;
 
 	paf::vector<BrowserPage *> m_pages;
+	uint64_t m_navigationStarted = 0;
+	int32_t m_navigationDirection = 1;
 	paf::vector<Action> m_optionActions;
 
 	paf::vector<paf::string> m_clipboard;
@@ -301,13 +358,20 @@ private:
 	int32_t m_operationResult;
 	paf::vector<paf::string> m_opSources;
 	paf::string m_opTargetDir;
+	paf::vector<paf::string> m_archiveMembers;
+	paf::string m_archivePassword;
 	Action m_inputAction;
 	paf::string m_inputTarget;
 	paf::string m_pendingRenameName;
 	paf::string m_installedTitle;
+	paf::string m_installCustomTitle;
+	paf::string m_operationSummary;
+	uint32_t m_queueInstalled;
+	uint32_t m_queueFailed;
 	paf::string m_scratch;
 	paf::string m_focusAfterRefresh;
 	int32_t m_optionTarget;
+	paf::string m_installFolderPath;
 	UndoType m_undoType;
 	paf::vector<paf::string> m_undoFrom;
 	paf::vector<paf::string> m_undoTo;

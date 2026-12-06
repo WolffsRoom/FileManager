@@ -3,6 +3,7 @@
 
 #include <sdk_compat.h>
 #include <paf.h>
+#include "core/archive_ops.h"
 
 namespace fs {
 
@@ -44,6 +45,9 @@ namespace fs {
 
 	/** Pseudo path of the root entry that starts the FTP server. */
 	extern const char *const k_ftpPath;
+	extern const char *const k_recentPath;
+	void ListRecent(EntryList *out);
+	void RecordRecent(const paf::string &path);
 
 	/** Storage devices, shortcuts and the entry for the system partitions. */
 	void ListRoot(EntryList *out);
@@ -56,6 +60,7 @@ namespace fs {
 
 	/** Folders first, then natural order by name. Returns a negative error on failure. */
 	int32_t ListDirectory(const char *path, EntryList *out);
+	int32_t ListArchive(const ArchiveIndex *index, const char *path, EntryList *out);
 
 	/** True for supported game, emulator and packaging file formats. */
 	bool IsGameFormat(const char *name);

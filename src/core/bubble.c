@@ -42,8 +42,12 @@ static uint8_t *decode(const void *data, uint32_t size, int *w, int *h) {
   png_read_update_info(png, info);
   *w = png_get_image_width(png, info);
   *h = png_get_image_height(png, info);
+  if (*w < 2 || *h < 2 || *w > 1024 || *h > 1024)
+    png_error(png, "unsupported icon size");
   pixels = malloc((*w) * (*h) * 4);
   rows = malloc(sizeof(png_bytep) * (*h));
+  if (!pixels || !rows)
+    png_error(png, "out of memory");
   for (int y = 0; y < *h; y++)
     rows[y] = pixels + y * (*w) * 4;
   png_read_image(png, rows);
@@ -91,6 +95,7 @@ int makeBubblePng(const void *png, uint32_t size, void **out, uint32_t *out_size
   // Encode as a plain RGBA PNG.
   uint32_t rawlen = (uint32_t)h * (w * 4 + 1);
   uint8_t *raw = malloc(rawlen);
+  if (!raw) { free(px); return -1; }
   for (int y = 0; y < h; y++) {
     raw[y * (w * 4 + 1)] = 0;
     memcpy(raw + y * (w * 4 + 1) + 1, px + y * w * 4, w * 4);
@@ -98,10 +103,13 @@ int makeBubblePng(const void *png, uint32_t size, void **out, uint32_t *out_size
   free(px);
   uLongf zlen = compressBound(rawlen);
   uint8_t *z = malloc(zlen);
-  compress2(z, &zlen, raw, rawlen, 3);
+  if (!z) { free(raw); return -1; }
+  int result = compress2(z, &zlen, raw, rawlen, 3);
   free(raw);
+  if (result != Z_OK) { free(z); return -1; }
 
   uint8_t *buf = malloc(8 + 25 + 12 + zlen + 12);
+  if (!buf) { free(z); return -1; }
   static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
   memcpy(buf, sig, 8);
   uint8_t ihdr[13];

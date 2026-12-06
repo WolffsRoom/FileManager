@@ -3,12 +3,14 @@
 
 #include "core/fileops.h"
 #include "core/vpk_assets.h"
+#include "core/background_install.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define FM_PACKAGE_DIR "ux0:data/pkg"
+#define FM_PACKAGE_DIR FM_BG_PACKAGE_DIR
+#define FM_VPK_TITLE_MAX_BYTES 51
 
 /**
  * Installs a VPK as FMVita/VitaShell do: extract to FM_PACKAGE_DIR, write a fake
@@ -17,9 +19,13 @@ extern "C" {
  * `titleid` (12 bytes) receives the installed title id.
  */
 int installVpk(const char *vpk, FileProcessParam *param, char *titleid);
+int installVpkWithTitle(const char *vpk, FileProcessParam *param, char *titleid, const char *title);
 
 /** Extracts and signs a VPK in FM_PACKAGE_DIR without promoting it yet. */
 int prepareVpk(const char *vpk, FileProcessParam *param, char *titleid);
+/** Stage only validated metadata; the Shell helper extracts the payload later. */
+int prepareVpkMetadata(const char *, FileProcessParam *, char *, const char *, uint32_t *);
+int prepareVpkWithTitle(const char *vpk, FileProcessParam *param, char *titleid, const char *title);
 
 /** Copies an extracted application folder to the staging area and promotes it. */
 int installAppFolder(const char *folder, FileProcessParam *param, char *titleid);
@@ -42,8 +48,20 @@ typedef struct {
   VpkAssetReport assets;
 } VpkInfo;
 
+typedef struct {
+  char title[128];
+  char version[16];
+  char titleid[12];
+  char category[16];
+} SfoInfo;
+
+int readSfoInfo(const char *path, SfoInfo *info);
+
 /** Reads sce_sys/param.sfo and sce_sys/icon0.png out of a VPK without extracting it. */
 int readVpkInfo(const char *vpk, VpkInfo *info);
+int readVpkMetadata(const char *vpk, VpkInfo *info);
+int readVpkTitleId(const char *vpk, char *titleid);
+int readVpkIcon(const char *vpk, void **icon, uint32_t *size);
 
 /** Reads metadata and icon directly from an extracted application folder. */
 int readAppFolderInfo(const char *folder, VpkInfo *info);

@@ -1,0 +1,5 @@
+add_executable(fm_livearea main.c)
+target_compile_options(fm_livearea PRIVATE -Wall -Wextra -O2 -ffreestanding -fno-stack-protector)
+target_link_options(fm_livearea PRIVATE -Wl,-q -nostdlib)
+target_link_libraries(fm_livearea SceLibKernel_stub SceKernelThreadMgr_stub SceKernelModulemgr_stub SceIofilemgr_stub taihen_stub gcc)
+vita_create_self(fm-livearea.suprx fm_livearea CONFIG exports.yml UNSAFE)

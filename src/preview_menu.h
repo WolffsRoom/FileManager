@@ -96,7 +96,8 @@ private:
 	paf::ui::Widget *m_time;
 	paf::ui::ProgressBarTouch *m_videoSlider;
 	uint64_t m_duration;
-	uint32_t m_frameCounter;
+	uint64_t m_videoUiTick;
+	paf::graph::Surface *m_boundVideoFrame;
 	bool m_touchActive;
 	bool m_pinchActive;
 	float m_touchStartX;
@@ -113,6 +114,7 @@ private:
 	bool m_flipY;
 	int32_t m_viewMode;
 	bool m_deletePending;
+	paf::string m_deletePath;
 	bool m_animateNextImage;
 	bool m_musicWasPlaying;
 };

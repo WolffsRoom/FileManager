@@ -3,6 +3,7 @@
 #include <string.h>
 #include <psp2/power.h>
 #include <psp2/io/stat.h>
+#include <psp2/io/dirent.h>
 #include <psp2/kernel/processmgr.h>
 
 #include "dialog.h"
@@ -12,10 +13,31 @@
 #include "settings_menu.h"
 #include "core/fs.h"
 #include "notice_menu.h"
+#include "ftp.h"
+#include "usb.h"
 
 using namespace paf;
 
+extern "C" int vshIoUmount(int id, int mode, int zero1, int zero2);
+extern "C" int _vshIoMount(int id, const char *path, int permission, void *options);
+
 namespace {
+	struct Volume { const char *path; int32_t id; int32_t permission; };
+	const Volume k_secondaryVolumes[] = {
+		{ "uma0:", 0xF00, 0 },
+		{ "imc0:", 0xD00, 2 },
+		{ "xmc0:", 0xE00, 2 }
+	};
+	const int32_t k_volumeActionStart = 2;
+
+	bool IsMounted(const Volume &volume)
+	{
+		const SceUID fd = sceIoDopen(volume.path);
+		if (fd < 0) return false;
+		sceIoDclose(fd);
+		return true;
+	}
+
 	const uint32_t k_switchOffOn[] = { tex_switch_off_on_00, tex_switch_off_on_01, tex_switch_off_on_02, tex_switch_off_on_03, tex_switch_off_on_04, tex_switch_off_on_05, tex_switch_off_on_06, tex_switch_off_on_07, tex_switch_off_on_08, tex_switch_off_on_09, tex_switch_off_on_10, tex_switch_off_on_11, tex_switch_off_on_12, tex_switch_off_on_13, tex_switch_off_on_14, tex_switch_off_on_15, tex_switch_off_on_16 };
 	const uint32_t k_switchOnOff[] = { tex_switch_on_off_00, tex_switch_on_off_01, tex_switch_on_off_02, tex_switch_on_off_03, tex_switch_on_off_04, tex_switch_on_off_05, tex_switch_on_off_06, tex_switch_on_off_07, tex_switch_on_off_08, tex_switch_on_off_09, tex_switch_on_off_10, tex_switch_on_off_11, tex_switch_on_off_12, tex_switch_on_off_13, tex_switch_on_off_14, tex_switch_on_off_15, tex_switch_on_off_16 };
 
@@ -25,17 +47,48 @@ namespace {
 	}
 
 	// Main level rows
-	enum MainRow { Main_Themes, Main_FontSize, Main_PreviewOpacity, Main_ShowDetails, Main_ShowVpkIcons, Main_Language, Main_Select, Main_AutoDecrypt, Main_Navigation, Main_Shortcuts, Main_Commands, Main_About, Main_Count };
+	struct SettingsLink { SettingsMenu::Level level; uint32_t label; uint32_t icon; };
+	const SettingsLink k_main[] = {
+		{ SettingsMenu::Level_Themes, msg_set_themes, tex_new_theme },
+		{ SettingsMenu::Level_Interface, msg_set_interface, tex_new_gears },
+		{ SettingsMenu::Level_Select, msg_set_select, tex_ui_ftp },
+		{ SettingsMenu::Level_AutoDecrypt, msg_set_auto_decrypt, tex_ui_locked },
+		{ SettingsMenu::Level_ManualVolumes, msg_set_manual_volumes, tex_ui_usb },
+		{ SettingsMenu::Level_Commands, msg_set_commands, tex_new_gears },
+		{ SettingsMenu::Level_Main, msg_set_about, tex_about }
+	};
+	const SettingsLink k_interface[] = {
+		{ SettingsMenu::Level_FontSize, msg_set_font_size, tex_ui_font_size },
+		{ SettingsMenu::Level_PreviewOpacity, msg_set_preview_opacity, tex_ui_image },
+		{ SettingsMenu::Level_ShowDetails, msg_set_show_details, tex_ui_text },
+		{ SettingsMenu::Level_ShowVpkIcons, msg_set_vpk_icons, tex_ui_vpk },
+		{ SettingsMenu::Level_Shortcuts, msg_set_shortcuts, tex_ui_favorite_folder },
+		{ SettingsMenu::Level_Language, msg_set_language, tex_ui_language },
+		{ SettingsMenu::Level_Navigation, msg_set_navigation, tex_ui_anim_options },
+		{ SettingsMenu::Level_Recent, msg_set_recent, tex_ui_history },
+		{ SettingsMenu::Level_Mp3, msg_set_mp3_player, tex_ui_musical }
+	};
+	const SettingsLink k_mp3[] = {
+		{ SettingsMenu::Level_AutoMinimizeMusic, msg_set_auto_minimize_music, tex_ui_musical },
+		{ SettingsMenu::Level_MusicAnimation, msg_set_music_animation, tex_ui_anim_options }
+	};
+	const uint32_t k_musicAnimations[] = { msg_music_anim_normal, msg_music_anim_genius, msg_music_anim_fade };
+	enum ThemeRow { Theme_Color, Theme_Solid, Theme_Custom, Theme_Count };
 
-	const uint32_t k_mainLabels[Main_Count] = { msg_set_themes, msg_set_font_size, msg_set_preview_opacity, msg_set_show_details, msg_set_vpk_icons, msg_set_language, msg_set_select, msg_set_auto_decrypt, msg_set_navigation, msg_set_shortcuts, msg_set_commands, msg_set_about };
-	const uint32_t k_mainIcons[Main_Count] = { tex_new_theme, tex_ui_text, tex_ui_image, tex_ui_text, tex_ui_vpk, tex_ui_text, tex_ui_ftp, tex_ui_encrypted, tex_ui_anim_options, tex_ui_bookmark, tex_new_gears, tex_about };
+	uint32_t ColorIndex(uint32_t row)
+	{
+		return row >= theme::CustomIndex() ? row + 1 : row;
+	}
 
 	const uint32_t k_languages[] = { msg_lang_system, msg_lang_ptbr, msg_lang_en, msg_lang_es, msg_lang_fr, msg_lang_de };
 	const uint32_t k_selectFunctions[] = { msg_ftp_server, msg_qr_code, msg_usb };
 	const uint32_t k_usbDevices[] = { msg_usb_memory_card, msg_usb_game_card, msg_usb_sd2vita, msg_usb_psvsd };
 	const uint32_t k_fontSizes[] = { msg_font_small, msg_font_normal };
 	const uint32_t k_enabled[] = { msg_disabled, msg_enabled };
-	const uint32_t k_navigation[] = { msg_navigation_simple, msg_navigation_native };
+	const uint32_t k_navigation[] = { msg_navigation_simple, msg_navigation_native, msg_navigation_slider };
+	const settings::NavigationAnimation k_navigationOrder[] = {
+		settings::Navigation_Native, settings::Navigation_Slider, settings::Navigation_Simple
+	};
 	const uint32_t k_themeIcons[] = { tex_theme_graphite, tex_theme_midnight, tex_theme_graphite,
 		tex_theme_ocean, tex_theme_purple, tex_theme_emerald, tex_theme_wine, tex_theme_pink,
 		tex_ui_image, tex_theme_sony };
@@ -74,8 +127,9 @@ namespace {
 	}
 }
 
-SettingsMenu::SettingsMenu(ui::Widget *parentRoot, ChangeCallback cb, void *userdata, bool openUsbDevice) :
-	m_parentRoot(parentRoot), m_cb(cb), m_userdata(userdata), m_level(Level_Main), m_rows(0),
+SettingsMenu::SettingsMenu(ui::Widget *parentRoot, ChangeCallback cb, void *userdata, bool openUsbDevice,
+	VolumeBusyCallback volumeBusy) :
+	m_parentRoot(parentRoot), m_cb(cb), m_userdata(userdata), m_volumeBusy(volumeBusy), m_level(Level_Main), m_rows(0),
 	m_levelQueued(false), m_queuedLevel(Level_Main), m_pendingPower(-1),
 	m_switchAnimating(false), m_switchOldRow(-1), m_switchNewRow(-1), m_switchFrame(0), m_switchTick(0)
 {
@@ -88,8 +142,6 @@ SettingsMenu::SettingsMenu(ui::Widget *parentRoot, ChangeCallback cb, void *user
 
 	ui::Widget *settingsBackground = m_root->FindChild(plane_base_bg_page_settings);
 	theme::ApplyBackground(settingsBackground);
-	const theme::Info &settingsTheme = theme::At(settings::Get().theme);
-	settingsBackground->SetColor(settingsTheme.bg[0], settingsTheme.bg[1], settingsTheme.bg[2], 0.90f);
 
 	ui::Widget *back = m_root->FindChild(button_back_page_settings);
 	back->SetKeycode(inputdevice::pad::Data::PAD_ESCAPE);
@@ -172,6 +224,29 @@ SettingsMenu::~SettingsMenu()
 
 void SettingsMenu::OnBack()
 {
+	if (m_level == Level_AutoMinimizeMusic || m_level == Level_MusicAnimation)
+	{
+		QueueLevel(Level_Mp3);
+		return;
+	}
+	if (m_level == Level_ThemeColors)
+	{
+		QueueLevel(Level_Themes);
+		return;
+	}
+	if (m_level == Level_UsbDevice)
+	{
+		QueueLevel(Level_Select);
+		return;
+	}
+	for (const SettingsLink &link : k_interface)
+	{
+		if (m_level == link.level)
+		{
+			QueueLevel(Level_Interface);
+			return;
+		}
+	}
 	if (m_level != Level_Main)
 	{
 		QueueLevel(Level_Main);
@@ -226,8 +301,12 @@ int32_t SettingsMenu::RowCount(Level level)
 {
 	switch (level)
 	{
-	case Level_Main: return Main_Count;
-	case Level_Themes: return theme::Count();
+	case Level_Main: return sizeof(k_main) / sizeof(k_main[0]);
+	case Level_Interface: return sizeof(k_interface) / sizeof(k_interface[0]);
+	case Level_Mp3: return sizeof(k_mp3) / sizeof(k_mp3[0]);
+	case Level_MusicAnimation: return settings::MusicAnimation_Count;
+	case Level_Themes: return Theme_Count;
+	case Level_ThemeColors: return theme::Count() - 1;
 	case Level_FontSize: return 2;
 	case Level_PreviewOpacity: return 0;
 	case Level_ShowDetails: return 2;
@@ -236,9 +315,14 @@ int32_t SettingsMenu::RowCount(Level level)
 	case Level_Select: return 3;
 	case Level_UsbDevice: return 4;
 	case Level_AutoDecrypt: return 2;
-	case Level_Navigation: return 2;
+	case Level_Navigation: return settings::Navigation_Count;
 	case Level_Shortcuts: return m_shortcuts.size();
 	case Level_Commands: return k_commandCount;
+	case Level_Recent:
+	case Level_AutoMinimizeMusic: return 2;
+	case Level_ManualVolumes:
+		return k_volumeActionStart + (settings::Get().manualVolumes ?
+			sizeof(k_secondaryVolumes) / sizeof(k_secondaryVolumes[0]) : 0);
 	}
 	return 0;
 }
@@ -314,7 +398,7 @@ void SettingsMenu::ShowLevel(Level level)
 		}
 	}
 
-	static const uint32_t k_titles[] = { msg_opt_settings, msg_set_themes, msg_set_font_size, msg_set_preview_opacity, msg_set_show_details, msg_set_vpk_icons, msg_set_language, msg_set_select, msg_usb_device, msg_set_auto_decrypt, msg_set_navigation, msg_set_shortcuts, msg_set_commands };
+	static const uint32_t k_titles[] = { msg_opt_settings, msg_set_themes, msg_set_font_size, msg_set_preview_opacity, msg_set_show_details, msg_set_vpk_icons, msg_set_language, msg_set_select, msg_usb_device, msg_set_auto_decrypt, msg_set_navigation, msg_set_shortcuts, msg_set_commands, msg_set_recent, msg_set_manual_volumes, msg_set_interface, msg_set_theme_color, msg_set_auto_minimize_music, msg_set_mp3_player, msg_set_music_animation };
 	m_root->FindChild(text_top)->SetString(Str(k_titles[level]));
 
 	if (level == Level_Shortcuts && m_shortcuts.empty())
@@ -333,15 +417,20 @@ bool SettingsMenu::IsSelected(int32_t row)
 	settings::Config &c = settings::Get();
 	switch (m_level)
 	{
-	case Level_Themes: return row == (int32_t)theme::CustomIndex() ? c.customBackground != 0 : c.theme == row;
+	case Level_Themes: return row == Theme_Solid ? c.solidTheme != 0 : row == Theme_Custom && c.customBackground != 0;
+	case Level_ThemeColors: return (uint32_t)c.theme == ColorIndex(row);
 	case Level_FontSize: return c.fontSize == row;
 	case Level_ShowDetails: return c.showDetails == row;
 	case Level_ShowVpkIcons: return c.showVpkIcons == row;
+	case Level_Recent: return c.showRecent == row;
+	case Level_AutoMinimizeMusic: return c.autoMinimizeMusic == row;
+	case Level_MusicAnimation: return c.musicAnimation == row;
+	case Level_ManualVolumes: return c.manualVolumes == row;
 	case Level_Language: return c.language == row;
 	case Level_Select: return c.selectFunction == row;
 	case Level_UsbDevice: return c.usbDevice == row;
 	case Level_AutoDecrypt: return c.autoDecrypt == row;
-	case Level_Navigation: return c.navigation3D == row;
+	case Level_Navigation: return c.navigation3D == k_navigationOrder[row];
 	case Level_Shortcuts: return row >= 0 && row < (int32_t)m_shortcuts.size() &&
 		shortcuts::Contains(m_shortcuts.at(row));
 	default: return false;
@@ -350,7 +439,14 @@ bool SettingsMenu::IsSelected(int32_t row)
 
 bool SettingsMenu::ShowsToggle() const
 {
-	return m_level != Level_Main && m_level != Level_Commands && m_level != Level_PreviewOpacity;
+	return m_level != Level_Main && m_level != Level_Interface && m_level != Level_Mp3 &&
+		m_level != Level_Commands && m_level != Level_PreviewOpacity;
+}
+
+bool SettingsMenu::ShowsToggle(int32_t row) const
+{
+	return ShowsToggle() && (m_level != Level_Themes || row != Theme_Color) &&
+		(m_level != Level_ManualVolumes || row < k_volumeActionStart);
 }
 
 ui::ListItem *SettingsMenu::CreateItem(ui::listview::ItemFactory::CreateParam &param)
@@ -384,25 +480,29 @@ ui::ListItem *SettingsMenu::CreateItem(ui::listview::ItemFactory::CreateParam &p
 	case Level_PreviewOpacity:
 		break;
 	case Level_Main:
-		label = Str(k_mainLabels[row]);
-		icon = k_mainIcons[row];
-		if (row == Main_FontSize) icon = tex_ui_font_size;
-		else if (row == Main_PreviewOpacity) icon = tex_ui_image;
-		else if (row == Main_ShowDetails) icon = tex_ui_text;
-		else if (row == Main_ShowVpkIcons) icon = tex_ui_vpk;
-		else if (row == Main_Language) icon = tex_ui_language;
-		else if (row == Main_Select) icon = c.selectFunction == 2 ? tex_ui_usb :
+	case Level_Interface:
+	case Level_Mp3:
+	{
+		const SettingsLink &link = m_level == Level_Main ? k_main[row] :
+			(m_level == Level_Interface ? k_interface[row] : k_mp3[row]);
+		label = Str(link.label);
+		icon = link.icon;
+		if (link.level == Level_Select) icon = c.selectFunction == 2 ? tex_ui_usb :
 			(c.selectFunction == 1 ? tex_ui_qr : tex_ui_ftp);
-		else if (row == Main_AutoDecrypt) icon = c.autoDecrypt ? tex_ui_unlock : tex_ui_locked;
-		else if (row == Main_Navigation) icon = tex_ui_anim_options;
-		else if (row == Main_Shortcuts) icon = tex_ui_favorite_folder;
-		if (row == Main_Themes) info = Str(theme::At(c.theme).nameHash);
-		else if (row == Main_FontSize) info = Str(k_fontSizes[c.fontSize]);
-		else if (row == Main_PreviewOpacity) info = Wide(common::FormatString("%d%%", c.previewOpacity).c_str());
-		else if (row == Main_ShowDetails) info = Str(k_enabled[c.showDetails]);
-		else if (row == Main_ShowVpkIcons) info = Str(k_enabled[c.showVpkIcons]);
-		else if (row == Main_Language) info = Str(k_languages[c.language]);
-		else if (row == Main_Select)
+		else if (link.level == Level_AutoDecrypt) icon = c.autoDecrypt ? tex_ui_unlock : tex_ui_locked;
+		if (link.level == Level_Themes) info = Str(theme::At(c.theme).nameHash);
+		else if (link.level == Level_Interface) info = Str(msg_interface_desc);
+		else if (link.level == Level_Commands) info = Str(msg_commands_desc);
+		else if (link.level == Level_FontSize) info = Str(k_fontSizes[c.fontSize]);
+		else if (link.level == Level_PreviewOpacity) info = Wide(common::FormatString("%d%%", c.previewOpacity).c_str());
+		else if (link.level == Level_ShowDetails) info = Str(k_enabled[c.showDetails]);
+		else if (link.level == Level_ShowVpkIcons) info = Str(k_enabled[c.showVpkIcons]);
+		else if (link.level == Level_Recent) info = Str(k_enabled[c.showRecent]);
+		else if (link.level == Level_AutoMinimizeMusic) info = Str(k_enabled[c.autoMinimizeMusic]);
+		else if (link.level == Level_MusicAnimation) info = Str(k_musicAnimations[c.musicAnimation]);
+		else if (link.level == Level_ManualVolumes) info = Str(k_enabled[c.manualVolumes]);
+		else if (link.level == Level_Language) info = Str(k_languages[c.language]);
+		else if (link.level == Level_Select)
 		{
 			info = Str(k_selectFunctions[c.selectFunction]);
 			if (c.selectFunction == 2 && c.usbDevice >= 0 && c.usbDevice < 4)
@@ -411,13 +511,20 @@ ui::ListItem *SettingsMenu::CreateItem(ui::listview::ItemFactory::CreateParam &p
 				info += Str(k_usbDevices[c.usbDevice]);
 			}
 		}
-		else if (row == Main_AutoDecrypt) info = Str(k_enabled[c.autoDecrypt]);
-		else if (row == Main_Navigation) info = Str(k_navigation[c.navigation3D]);
-		else if (row == Main_Shortcuts) info = Wide(common::FormatString("%u", (uint32_t)shortcuts::List().size()).c_str());
+		else if (link.level == Level_AutoDecrypt) info = Str(k_enabled[c.autoDecrypt]);
+		else if (link.level == Level_Navigation) info = Str(k_navigation[c.navigation3D]);
+		else if (link.level == Level_Shortcuts) info = Wide(common::FormatString("%u", (uint32_t)shortcuts::List().size()).c_str());
 		break;
+	}
 	case Level_Themes:
-		label = Str(theme::At(row).nameHash);
-		icon = k_themeIcons[row];
+		label = Str(row == Theme_Color ? msg_set_theme_color :
+			(row == Theme_Solid ? msg_set_solid_theme : msg_theme_custom));
+		icon = row == Theme_Custom ? tex_ui_image : k_themeIcons[c.theme];
+		if (row == Theme_Color) info = Str(theme::At(c.theme).nameHash);
+		break;
+	case Level_ThemeColors:
+		label = Str(theme::At(ColorIndex(row)).nameHash);
+		icon = k_themeIcons[ColorIndex(row)];
 		break;
 	case Level_FontSize:
 		label = Str(k_fontSizes[row]);
@@ -430,6 +537,26 @@ ui::ListItem *SettingsMenu::CreateItem(ui::listview::ItemFactory::CreateParam &p
 	case Level_ShowVpkIcons:
 		label = Str(k_enabled[row]);
 		icon = tex_ui_vpk;
+		break;
+	case Level_Recent:
+	case Level_AutoMinimizeMusic:
+		label = Str(k_enabled[row]);
+		icon = m_level == Level_Recent ? tex_ui_history : tex_ui_musical;
+		break;
+	case Level_ManualVolumes:
+		icon = tex_ui_usb;
+		if (row < k_volumeActionStart) label = Str(k_enabled[row]);
+		else
+		{
+			const Volume &volume = k_secondaryVolumes[row - k_volumeActionStart];
+			label = Str(IsMounted(volume) ? msg_volume_unmount : msg_volume_mount);
+			label += L" ";
+			label += Wide(volume.path);
+		}
+		break;
+	case Level_MusicAnimation:
+		label = Str(k_musicAnimations[row]);
+		icon = tex_ui_anim_options;
 		break;
 	case Level_Language:
 		label = Str(k_languages[row]);
@@ -448,7 +575,7 @@ ui::ListItem *SettingsMenu::CreateItem(ui::listview::ItemFactory::CreateParam &p
 		icon = row ? tex_ui_unlock : tex_ui_locked;
 		break;
 	case Level_Navigation:
-		label = Str(k_navigation[row]);
+		label = Str(k_navigation[k_navigationOrder[row]]);
 		icon = tex_ui_anim_options;
 		break;
 	case Level_Shortcuts:
@@ -468,9 +595,11 @@ ui::ListItem *SettingsMenu::CreateItem(ui::listview::ItemFactory::CreateParam &p
 	button->FindChild(text_list_item_info)->SetString(info);
 
 	ui::Widget *check = item->FindChild(plane_list_item_check);
+	ui::Widget *fileSelection = button->FindChild(check_box_file_selection);
+	if (fileSelection) { fileSelection->SetActivate(false); fileSelection->Hide(common::transition::Type_Reset); }
 	ui::Widget *themePreview = button->FindChild(plane_theme_preview);
 	if (themePreview) themePreview->Hide(common::transition::Type_Reset);
-	if (check && ShowsToggle())
+	if (check && ShowsToggle(row))
 	{
 		check->SetTexture(g_appPlugin->GetTexture(IsSelected(row) ? tex_switch_off_on_16 : tex_switch_off_on_00), 0, 0);
 		check->Show(common::transition::Type_Reset);
@@ -509,7 +638,7 @@ void SettingsMenu::UpdateChecks()
 		}
 		ui::Widget *check = item->FindChild(plane_list_item_check);
 		if (!check) continue;
-		if (ShowsToggle())
+		if (ShowsToggle(row))
 		{
 			if (!(m_switchAnimating && (row == m_switchOldRow || row == m_switchNewRow)))
 				check->SetTexture(g_appPlugin->GetTexture(IsSelected(row) ? tex_switch_off_on_16 : tex_switch_off_on_00), 0, 0);
@@ -591,13 +720,34 @@ void SettingsMenu::OnOpacityChanged()
 
 void SettingsMenu::OnRow(int32_t row)
 {
+	if (row < 0 || row >= m_rows) return;
+	if (m_switchAnimating) return;
 	settings::Config &c = settings::Get();
+	if (m_level == Level_ManualVolumes)
+	{
+		if (row >= k_volumeActionStart) ToggleVolume(row);
+		else if (c.manualVolumes != row)
+		{
+			c.manualVolumes = row;
+			settings::Save();
+			QueueLevel(Level_ManualVolumes);
+		}
+		return;
+	}
+	if (m_level == Level_Themes)
+	{
+		if (row == Theme_Color) { QueueLevel(Level_ThemeColors); return; }
+		int32_t &value = row == Theme_Solid ? c.solidTheme : c.customBackground;
+		value = !value;
+		settings::Save();
+		theme::ApplyBackground(m_root->FindChild(plane_base_bg_page_settings));
+		StartSwitchAnimation(value ? -1 : row, value ? row : -1);
+		return;
+	}
 	int32_t oldRow = -1;
 	if (ShowsToggle())
 	{
-		if (m_switchAnimating) return;
-		const bool customToggle = m_level == Level_Themes && row == (int32_t)theme::CustomIndex();
-		if (IsSelected(row) && !customToggle) return;
+		if (IsSelected(row)) return;
 		for (int32_t i = 0; i < m_rows; ++i)
 		{
 			if (IsSelected(i)) { oldRow = i; break; }
@@ -608,22 +758,19 @@ void SettingsMenu::OnRow(int32_t row)
 	case Level_PreviewOpacity:
 		return;
 	case Level_Main:
-		if (row == Main_Themes) QueueLevel(Level_Themes);
-		else if (row == Main_FontSize) QueueLevel(Level_FontSize);
-		else if (row == Main_PreviewOpacity) QueueLevel(Level_PreviewOpacity);
-		else if (row == Main_ShowDetails) QueueLevel(Level_ShowDetails);
-		else if (row == Main_ShowVpkIcons) QueueLevel(Level_ShowVpkIcons);
-		else if (row == Main_Language) QueueLevel(Level_Language);
-		else if (row == Main_Select) QueueLevel(Level_Select);
-		else if (row == Main_AutoDecrypt) QueueLevel(Level_AutoDecrypt);
-		else if (row == Main_Navigation) QueueLevel(Level_Navigation);
-		else if (row == Main_Shortcuts) QueueLevel(Level_Shortcuts);
-		else if (row == Main_Commands) QueueLevel(Level_Commands);
-		else new AboutMenu(m_root);
+		if (k_main[row].level == Level_Main) new AboutMenu(m_root);
+		else QueueLevel(k_main[row].level);
+		return;
+	case Level_Interface:
+		QueueLevel(k_interface[row].level);
+		return;
+	case Level_Mp3:
+		QueueLevel(k_mp3[row].level);
 		return;
 	case Level_Themes:
-		if (row == (int32_t)theme::CustomIndex()) c.customBackground = !c.customBackground;
-		else c.theme = row;
+		return;
+	case Level_ThemeColors:
+		c.theme = ColorIndex(row);
 		theme::ApplyBackground(m_root->FindChild(plane_base_bg_page_settings));
 		break;
 	case Level_FontSize:
@@ -636,6 +783,17 @@ void SettingsMenu::OnRow(int32_t row)
 	case Level_ShowVpkIcons:
 		c.showVpkIcons = row;
 		break;
+	case Level_Recent:
+		c.showRecent = row;
+		break;
+	case Level_AutoMinimizeMusic:
+		c.autoMinimizeMusic = row;
+		break;
+	case Level_MusicAnimation:
+		c.musicAnimation = row;
+		break;
+	case Level_ManualVolumes:
+		return;
 	case Level_Language:
 		c.language = row;
 		settings::ApplyLanguage();
@@ -653,7 +811,7 @@ void SettingsMenu::OnRow(int32_t row)
 		c.autoDecrypt = row;
 		break;
 	case Level_Navigation:
-		c.navigation3D = row;
+		c.navigation3D = k_navigationOrder[row];
 		break;
 	case Level_Shortcuts:
 		if (row >= 0 && row < (int32_t)m_shortcuts.size())
@@ -668,6 +826,44 @@ void SettingsMenu::OnRow(int32_t row)
 	}
 	settings::Save();
 	UpdateChecks();
-	if (ShowsToggle() && !(m_level == Level_Themes && row == (int32_t)theme::CustomIndex()))
+	if (ShowsToggle())
 		StartSwitchAnimation(oldRow, row);
+}
+
+void SettingsMenu::ToggleVolume(int32_t row)
+{
+	const Volume &volume = k_secondaryVolumes[row - k_volumeActionStart];
+	if (usb::IsActive() || ftp::IsRunning() || (m_volumeBusy && m_volumeBusy(volume.path, m_userdata)))
+	{
+		new NoticeMenu(m_root, msg_set_manual_volumes, msg_volume_busy, msg_ok, 0, NULL, NULL);
+		return;
+	}
+	if (IsMounted(volume))
+	{
+		m_pendingUnmount = row;
+		new NoticeMenu(m_root, msg_set_manual_volumes, msg_volume_unmount_confirm, msg_volume_unmount, msg_cancel,
+		[](int32_t choice, void *userdata)
+		{
+			SettingsMenu *menu = static_cast<SettingsMenu *>(userdata);
+			const int32_t index = menu->m_pendingUnmount - k_volumeActionStart;
+			menu->m_pendingUnmount = -1;
+			if (choice != 0 || index < 0) return;
+			const Volume &volume = k_secondaryVolumes[index];
+			if (usb::IsActive() || ftp::IsRunning() ||
+				(menu->m_volumeBusy && menu->m_volumeBusy(volume.path, menu->m_userdata)))
+				return;
+			int32_t result = vshIoUmount(volume.id, 0, 0, 0);
+			if (IsMounted(volume)) result = vshIoUmount(volume.id, 1, 0, 0);
+			if (IsMounted(volume))
+				dialog::OpenError(g_appPlugin, result < 0 ? result : (int32_t)0x80010010);
+			menu->QueueLevel(Level_ManualVolumes);
+		}, this);
+		return;
+	}
+
+	uint32_t options[3] = {};
+	const int32_t result = _vshIoMount(volume.id, NULL, volume.permission, options);
+	if (result < 0 || !IsMounted(volume))
+		dialog::OpenError(g_appPlugin, result < 0 ? result : (int32_t)0x80010002);
+	QueueLevel(Level_ManualVolumes);
 }

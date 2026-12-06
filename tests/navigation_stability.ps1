@@ -9,9 +9,8 @@ $browserHeader = Get-Content -Raw "$PSScriptRoot\..\src\browser_menu.h"
 if ($browserHeader -notmatch 'Stop\(StopParam') {
     throw 'recycled list rows do not reset their Popup1 transition'
 }
-if ($browserCpp -notmatch 'Type_3D_SlideFromFront, true, false' -or
-    $browserCpp -match 'm_transitionFrames|retireFrames|RestoreListGeometry') {
-    throw '3D navigation does not use alpha ScePaf ownership'
+if ($browserCpp -notmatch '(?s)if \(!isLast && animation == settings::Navigation_Native.*?DoReverse\(.*?Type_3D_SlideFromFront, true, false\);\s*outgoing->list = NULL;\s*outgoing->frame = NULL;\s*}\s*FreePage\(outgoing\);') {
+    throw 'Only native navigation should hand the outgoing list to ScePaf for destruction'
 }
 if ($browserCpp -match 'RecreateList\(current\)') {
     throw 'old duplicate-list recreation is still active'

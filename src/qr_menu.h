@@ -14,18 +14,21 @@ class QrMenu
 {
 public:
 	typedef void (*ResultCallback)(const paf::string &payload, void *userdata);
-	QrMenu(paf::ui::Widget *parentRoot, ResultCallback cb, void *userdata);
-	~QrMenu();
+	static bool Open(paf::ui::Widget *parentRoot, ResultCallback cb, void *userdata);
 	void Update();
 	void Close();
 
 private:
-	void Finish(const char *payload);
+	QrMenu(paf::ui::Widget *parentRoot, ResultCallback cb, void *userdata);
+	~QrMenu();
+	void StopCamera();
+	void Finish();
 
 	paf::ui::Widget *m_parentRoot;
 	paf::ui::Scene *m_root;
 	paf::ui::Widget *m_cameraPlane;
 	paf::ui::Widget *m_status;
+	paf::ui::Widget *m_guides[8];
 	paf::intrusive_ptr<paf::graph::Surface> m_surface;
 	uint32_t *m_pixels;
 	quirc *m_decoder;
@@ -33,8 +36,12 @@ private:
 	quirc_data *m_data;
 	SceCameraInfo m_info;
 	SceCameraRead m_read;
+	uint64_t m_nextFrame;
+	uint64_t m_finishAt;
 	uint32_t m_frame;
-	bool m_open;
+	bool m_cameraOpen;
+	bool m_streaming;
+	bool m_taskRegistered;
 	bool m_closing;
 	paf::string m_result;
 	ResultCallback m_cb;

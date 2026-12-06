@@ -8,6 +8,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <archive.h>
+#include <zlib.h>
 #include <archive_entry.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
@@ -18,9 +19,10 @@
 #include "legacy/vitashell_error.h"
 #include "legacy/sha1.h"
 #include "core/install.h"
+#include "core/background_zip.h"
 
 #define HEAD_BIN FM_PACKAGE_DIR "/sce_sys/package/head.bin"
-#define FM_TITLEID "FILEMGR01"
+#define FM_TITLEID FM_BG_APP_TITLEID
 #define LIVEAREA_STAGE "ux0:temp/app"
 #ifndef HEAD_BIN_TEMPLATE
 #define HEAD_BIN_TEMPLATE "app0:resource/head.bin"
@@ -37,35 +39,160 @@ typedef struct {
 } __attribute__((packed)) SfoEntry;
 
 static int readWhole(const char *file, void **buffer) {
+  *buffer = NULL;
   SceUID fd = sceIoOpen(file, SCE_O_RDONLY, 0);
   if (fd < 0)
     return fd;
-  int size = sceIoLseek32(fd, 0, SCE_SEEK_END);
-  sceIoLseek32(fd, 0, SCE_SEEK_SET);
+  SceOff size = sceIoLseek(fd, 0, SCE_SEEK_END);
+  if (size <= 0 || size > 4 * 1024 * 1024 || sceIoLseek(fd, 0, SCE_SEEK_SET) < 0) {
+    sceIoClose(fd);
+    return VITASHELL_ERROR_INVALID_MAGIC;
+  }
   *buffer = malloc(size);
   if (!*buffer) {
     sceIoClose(fd);
     return VITASHELL_ERROR_NO_MEMORY;
   }
-  int read = sceIoRead(fd, *buffer, size);
+  int total = 0;
+  while (total < size) {
+    int n = sceIoRead(fd, (uint8_t *)*buffer + total, size - total);
+    if (n <= 0) {
+      free(*buffer);
+      *buffer = NULL;
+      sceIoClose(fd);
+      return n < 0 ? n : VITASHELL_ERROR_INVALID_MAGIC;
+    }
+    total += n;
+  }
   sceIoClose(fd);
-  return read;
+  return total;
 }
 
-static int sfoString(void *buffer, const char *name, char *string, int length) {
-  SfoHeader *header = (SfoHeader *)buffer;
-  SfoEntry *entries = (SfoEntry *)((uint8_t *)buffer + sizeof(SfoHeader));
-  if (header->magic != 0x46535000)
+static int sfoValid(const void *buffer, size_t size) {
+  if (!buffer || size < sizeof(SfoHeader)) return 0;
+  const SfoHeader *header = buffer;
+  return header->magic == 0x46535000 && header->keyofs >= sizeof(*header) &&
+         header->keyofs <= header->valofs && header->valofs <= size &&
+         header->count <= (header->keyofs - sizeof(*header)) / sizeof(SfoEntry);
+}
+
+static int sfoString(const void *buffer, size_t size, const char *name, char *string, size_t length) {
+  if (!sfoValid(buffer, size) || !length)
     return VITASHELL_ERROR_INVALID_MAGIC;
+  const SfoHeader *header = buffer;
+  const SfoEntry *entries = (const SfoEntry *)((const uint8_t *)buffer + sizeof(*header));
   for (uint32_t i = 0; i < header->count; i++) {
-    if (strcmp((char *)buffer + header->keyofs + entries[i].nameofs, name) == 0) {
-      memset(string, 0, length);
-      strncpy(string, (char *)buffer + header->valofs + entries[i].dataofs, length);
-      string[length - 1] = '\0';
-      return 0;
-    }
+    const SfoEntry *entry = &entries[i];
+    if (entry->nameofs >= header->valofs - header->keyofs) continue;
+    const uint32_t keyOffset = header->keyofs + entry->nameofs;
+    const char *key = (const char *)buffer + keyOffset;
+    if (!memchr(key, '\0', header->valofs - keyOffset) || strcmp(key, name)) continue;
+    if (entry->type != 2 || entry->dataofs > size - header->valofs ||
+        entry->valsize > size - header->valofs - entry->dataofs)
+      return VITASHELL_ERROR_INVALID_MAGIC;
+    size_t count = entry->valsize < length - 1 ? entry->valsize : length - 1;
+    memcpy(string, (const char *)buffer + header->valofs + entry->dataofs, count);
+    string[count] = '\0';
+    return 0;
   }
   return VITASHELL_ERROR_NOT_FOUND;
+}
+
+/* Keep the SFO layout and all other fields. The Vita can pick a localized
+ * TITLE/STITLE field, so change the fallback and each existing translation. */
+static int setSfoTitle(void *buffer, size_t size, const char *title) {
+  const size_t length = strlen(title) + 1;
+  if (length <= 1 || length > FM_VPK_TITLE_MAX_BYTES + 1 || !sfoValid(buffer, size))
+    return VITASHELL_ERROR_INVALID_MAGIC;
+
+  uint8_t *bytes = buffer;
+  const SfoHeader *header = buffer;
+  SfoEntry *entries = (SfoEntry *)(bytes + sizeof(*header));
+  const size_t valueSize = size - header->valofs;
+  int haveTitle = 0;
+  for (uint32_t i = 0; i < header->count; ++i) {
+    SfoEntry *entry = &entries[i];
+    if (entry->nameofs >= header->valofs - header->keyofs) continue;
+    const char *key = (const char *)bytes + header->keyofs + entry->nameofs;
+    const char *end = memchr(key, '\0', header->valofs - header->keyofs - entry->nameofs);
+    if (!end) continue;
+    const char *name = *key == 'S' ? key + 1 : key;
+    if (strncmp(name, "TITLE", 5)) continue;
+    const char *suffix = name + 5;
+    if (*suffix && !(end - suffix == 3 && suffix[0] == '_' &&
+        isdigit((unsigned char)suffix[1]) && isdigit((unsigned char)suffix[2])))
+      continue;
+
+    if (entry->type != 2 || entry->dataofs > valueSize ||
+        entry->totalsize > valueSize - entry->dataofs ||
+        entry->valsize > entry->totalsize || length > entry->totalsize)
+      return VITASHELL_ERROR_INVALID_MAGIC;
+    const size_t valueEnd = (size_t)entry->dataofs + entry->totalsize;
+    for (uint32_t j = 0; j < header->count; ++j) {
+      const SfoEntry *other = &entries[j];
+      if (other->dataofs > valueSize || other->totalsize > valueSize - other->dataofs)
+        return VITASHELL_ERROR_INVALID_MAGIC;
+      if (i != j && entry->dataofs < (size_t)other->dataofs + other->totalsize &&
+          other->dataofs < valueEnd)
+        return VITASHELL_ERROR_INVALID_MAGIC;
+    }
+    uint8_t *value = bytes + header->valofs + entry->dataofs;
+    memset(value, 0, entry->totalsize);
+    memcpy(value, title, length);
+    entry->valsize = length;
+    if (*key != 'S') haveTitle = 1;
+  }
+
+  return haveTitle ? 0 : VITASHELL_ERROR_INVALID_MAGIC;
+}
+
+static int rewritePackageTitle(const char *title) {
+  const char *path = FM_PACKAGE_DIR "/sce_sys/param.sfo";
+  void *buffer = NULL;
+  const int size = readWhole(path, &buffer);
+  if (size < 0) return size;
+
+  int result = setSfoTitle(buffer, size, title);
+  if (!result) {
+    SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_TRUNC, 0);
+    if (fd < 0) result = fd;
+    else {
+      int offset = 0;
+      result = 0;
+      while (offset < size) {
+        int written = sceIoWrite(fd, (const uint8_t *)buffer + offset, size - offset);
+        if (written <= 0) {
+          result = written < 0 ? written : VITASHELL_ERROR_INTERNAL;
+          break;
+        }
+        offset += written;
+      }
+      const int closeResult = sceIoClose(fd);
+      if (!result && closeResult < 0) result = closeResult;
+    }
+  }
+  free(buffer);
+  return result;
+}
+
+int readSfoInfo(const char *path, SfoInfo *info) {
+  if (!path || !info) return VITASHELL_ERROR_NOT_FOUND;
+  memset(info, 0, sizeof(*info));
+  void *sfo = NULL;
+  const int size = readWhole(path, &sfo);
+  if (size < 0) return size;
+  if (!sfoValid(sfo, size)) {
+    free(sfo);
+    return VITASHELL_ERROR_INVALID_MAGIC;
+  }
+  sfoString(sfo, size, "TITLE", info->title, sizeof(info->title));
+  if (!info->title[0]) sfoString(sfo, size, "TITLE_00", info->title, sizeof(info->title));
+  sfoString(sfo, size, "TITLE_ID", info->titleid, sizeof(info->titleid));
+  sfoString(sfo, size, "APP_VER", info->version, sizeof(info->version));
+  if (!info->version[0]) sfoString(sfo, size, "VERSION", info->version, sizeof(info->version));
+  sfoString(sfo, size, "CATEGORY", info->category, sizeof(info->category));
+  free(sfo);
+  return 0;
 }
 
 static uint32_t be32(const uint8_t *p) {
@@ -108,10 +235,10 @@ static int makeHeadBin(char *titleid_out) {
 
   char titleid[12];
   memset(titleid, 0, sizeof(titleid));
-  sfoString(sfo, "TITLE_ID", titleid, sizeof(titleid));
+  sfoString(sfo, res, "TITLE_ID", titleid, sizeof(titleid));
   char contentid[48];
   memset(contentid, 0, sizeof(contentid));
-  sfoString(sfo, "CONTENT_ID", contentid, sizeof(contentid));
+  sfoString(sfo, res, "CONTENT_ID", contentid, sizeof(contentid));
   free(sfo);
 
   if (strlen(titleid) != 9)
@@ -200,7 +327,7 @@ static int folderTitleId(const char *folder, char *titleid) {
   if (res < 0) return res;
   char parsed[12];
   memset(parsed, 0, sizeof(parsed));
-  res = sfoString(sfo, "TITLE_ID", parsed, sizeof(parsed));
+  res = sfoString(sfo, res, "TITLE_ID", parsed, sizeof(parsed));
   free(sfo);
   if (res < 0 || strlen(parsed) != 9) return VITASHELL_ERROR_INVALID_TITLEID;
   for (int i = 0; i < 9; ++i)
@@ -221,7 +348,9 @@ static void makeParents(char *path) {
   }
 }
 
-int readVpkInfo(const char *vpk, VpkInfo *info) {
+enum VpkPreviewMode { VpkPreview_Full, VpkPreview_Icon, VpkPreview_Metadata };
+
+static int readVpkPreview(const char *vpk, VpkInfo *info, enum VpkPreviewMode mode) {
   struct archive *a = archive_read_new();
   archive_read_support_format_zip(a);
   if (archive_read_open_filename(a, vpk, 64 * 1024) != ARCHIVE_OK) {
@@ -232,8 +361,8 @@ int readVpkInfo(const char *vpk, VpkInfo *info) {
   struct archive_entry *e;
   while (found < 2 && archive_read_next_header(a, &e) == ARCHIVE_OK) {
     const char *name = archive_entry_pathname(e);
-    int isSfo = name && strcmp(name, "sce_sys/param.sfo") == 0;
-    int isIcon = name && strcmp(name, "sce_sys/icon0.png") == 0;
+    int isSfo = mode != VpkPreview_Icon && name && strcmp(name, "sce_sys/param.sfo") == 0;
+    int isIcon = mode != VpkPreview_Metadata && name && strcmp(name, "sce_sys/icon0.png") == 0;
     if (!isSfo && !isIcon)
       continue;
     int64_t size = archive_entry_size(e);
@@ -248,18 +377,48 @@ int readVpkInfo(const char *vpk, VpkInfo *info) {
     }
     found++;
     if (isSfo) {
-      sfoString(buf, "TITLE", info->title, sizeof(info->title));
-      sfoString(buf, "APP_VER", info->version, sizeof(info->version));
-      sfoString(buf, "TITLE_ID", info->titleid, sizeof(info->titleid));
+      sfoString(buf, size, "TITLE", info->title, sizeof(info->title));
+      sfoString(buf, size, "APP_VER", info->version, sizeof(info->version));
+      sfoString(buf, size, "TITLE_ID", info->titleid, sizeof(info->titleid));
       free(buf);
+      if (mode == VpkPreview_Metadata) break;
     } else {
       info->icon = buf;
       info->iconSize = (uint32_t)size;
+      if (mode == VpkPreview_Icon) break;
     }
   }
   archive_read_free(a);
-  inspectVpkAssets(vpk, &info->assets);
+  if (mode == VpkPreview_Full) inspectVpkAssets(vpk, &info->assets);
   return found ? 0 : VITASHELL_ERROR_NOT_FOUND;
+}
+
+int readVpkInfo(const char *vpk, VpkInfo *info) {
+  return readVpkPreview(vpk, info, VpkPreview_Full);
+}
+
+int readVpkMetadata(const char *vpk, VpkInfo *info) {
+  memset(info,0,sizeof(*info));
+  return readVpkPreview(vpk, info, VpkPreview_Metadata);
+}
+
+int readVpkTitleId(const char *vpk, char *titleid) {
+  VpkInfo info = {0};
+  int result = readVpkPreview(vpk, &info, VpkPreview_Metadata);
+  if (result < 0) return result;
+  if (strlen(info.titleid) != 9) return VITASHELL_ERROR_INVALID_TITLEID;
+  for (unsigned i = 0; i < 9; ++i)
+    if (islower((unsigned char)info.titleid[i])) return VITASHELL_ERROR_INVALID_TITLEID;
+  strcpy(titleid, info.titleid);
+  return 0;
+}
+
+int readVpkIcon(const char *vpk, void **icon, uint32_t *size) {
+  VpkInfo info = {0};
+  int result = readVpkPreview(vpk, &info, VpkPreview_Icon);
+  *icon = info.icon;
+  *size = info.iconSize;
+  return result;
 }
 
 int readAppFolderInfo(const char *folder, VpkInfo *info) {
@@ -270,9 +429,9 @@ int readAppFolderInfo(const char *folder, VpkInfo *info) {
   void *sfo = NULL;
   int size = readWhole(path, &sfo);
   if (size < 0) return size;
-  sfoString(sfo, "TITLE", info->title, sizeof(info->title));
-  sfoString(sfo, "APP_VER", info->version, sizeof(info->version));
-  sfoString(sfo, "TITLE_ID", info->titleid, sizeof(info->titleid));
+  sfoString(sfo, size, "TITLE", info->title, sizeof(info->title));
+  sfoString(sfo, size, "APP_VER", info->version, sizeof(info->version));
+  sfoString(sfo, size, "TITLE_ID", info->titleid, sizeof(info->titleid));
   free(sfo);
 
   snprintf(path, sizeof(path), "%s/sce_sys/icon0.png", folder);
@@ -303,7 +462,7 @@ int64_t archiveTotalSize(const char *path) {
   return total;
 }
 
-static int extract(const char *archive_path, const char *dest, FileProcessParam *param) {
+static int extract(const char *archive_path, const char *dest, FileProcessParam *param, int metadata, uint32_t *sfo_crc) {
   struct archive *a = archive_read_new();
   archive_read_support_format_all(a);
   archive_read_support_filter_all(a);
@@ -314,6 +473,7 @@ static int extract(const char *archive_path, const char *dest, FileProcessParam 
 
   void *buf = malloc(TRANSFER_SIZE);
   int result = 1;
+  uint64_t metadataBytes = 0;
   struct archive_entry *e;
   char out[MAX_PATH_LENGTH];
 
@@ -321,6 +481,14 @@ static int extract(const char *archive_path, const char *dest, FileProcessParam 
     const char *name = archive_entry_pathname(e);
     if (!name || strstr(name, ".."))
       continue;
+    if (metadata && (!fm_zip_prepared_metadata(name) || !strcmp(name, "sce_sys/package/head.bin"))) continue;
+    if (metadata) {
+      int64_t size = archive_entry_size(e);
+      if (size < 0 || (uint64_t)size > 64 * 1024 * 1024 - metadataBytes) { result = VITASHELL_ERROR_INVALID_MAGIC; break; }
+      metadataBytes += size;
+    }
+    const int isSfo = sfo_crc && !strcmp(name, "sce_sys/param.sfo");
+    if (isSfo) *sfo_crc = 0;
     snprintf(out, sizeof(out), "%s/%s", dest, name);
 
     if (archive_entry_filetype(e) == AE_IFDIR) {
@@ -343,11 +511,14 @@ static int extract(const char *archive_path, const char *dest, FileProcessParam 
       }
       if (n == 0)
         break;
-      int w = sceIoWrite(fd, buf, n);
-      if (w < 0) {
-        result = w;
-        break;
+      if (isSfo) *sfo_crc = crc32(*sfo_crc, buf, n);
+      la_ssize_t written = 0;
+      while (written < n) {
+        int w = sceIoWrite(fd, (const char *)buf + written, n - written);
+        if (w <= 0) { result = w < 0 ? w : VITASHELL_ERROR_INTERNAL; break; }
+        written += w;
       }
+      if (result <= 0) break;
       if (param) {
         if (param->value)
           *param->value += n;
@@ -367,11 +538,11 @@ static int extract(const char *archive_path, const char *dest, FileProcessParam 
   return result;
 }
 
-int prepareVpk(const char *vpk, FileProcessParam *param, char *titleid) {
+static int preparePackage(const char *vpk, FileProcessParam *param, char *titleid, const char *title, int metadata, uint32_t *sfo_crc) {
   removePath(FM_PACKAGE_DIR, NULL);
   sceIoMkdir(FM_PACKAGE_DIR, 0777);
 
-  int res = extract(vpk, FM_PACKAGE_DIR, param);
+  int res = extract(vpk, FM_PACKAGE_DIR, param, metadata, sfo_crc);
   if (res <= 0) {
     removePath(FM_PACKAGE_DIR, NULL);
     return res;
@@ -384,6 +555,14 @@ int prepareVpk(const char *vpk, FileProcessParam *param, char *titleid) {
     return VITASHELL_ERROR_INVALID_MAGIC;
   }
 
+  if (title && *title) {
+    res = rewritePackageTitle(title);
+    if (res < 0) {
+      removePath(FM_PACKAGE_DIR, NULL);
+      return res;
+    }
+  }
+
   res = makeHeadBin(titleid);
   if (res < 0) {
     removePath(FM_PACKAGE_DIR, NULL);
@@ -393,9 +572,28 @@ int prepareVpk(const char *vpk, FileProcessParam *param, char *titleid) {
   return 1;
 }
 
-int installVpk(const char *vpk, FileProcessParam *param, char *titleid) {
-  int res = prepareVpk(vpk, param, titleid);
+int prepareVpkWithTitle(const char *vpk, FileProcessParam *param, char *titleid, const char *title) {
+  return preparePackage(vpk, param, titleid, title, 0, NULL);
+}
+int prepareVpkMetadata(const char *vpk, FileProcessParam *param, char *titleid, const char *title, uint32_t *sfo_crc) {
+  return preparePackage(vpk, param, titleid, title, 1, sfo_crc);
+}
+int prepareVpk(const char *vpk, FileProcessParam *param, char *titleid) {
+  return prepareVpkWithTitle(vpk, param, titleid, NULL);
+}
+
+int installVpkWithTitle(const char *vpk, FileProcessParam *param, char *titleid, const char *title) {
+  char packageId[12] = {0};
+  int check = readVpkTitleId(vpk, packageId);
+  if (check < 0) return check;
+  // Updating the running application is handed to the Shell helper instead.
+  if (!strcmp(packageId, FM_TITLEID)) return (int)0x80010010;
+  int res = prepareVpkWithTitle(vpk, param, titleid, title);
   if (res <= 0) return res;
+  if (!strcmp(titleid, FM_TITLEID)) {
+    removePath(FM_PACKAGE_DIR, NULL);
+    return (int)0x80010010;
+  }
 
   res = promoteApp(FM_PACKAGE_DIR);
   // The promoter moves the files away; whatever is left is debris.
@@ -403,9 +601,16 @@ int installVpk(const char *vpk, FileProcessParam *param, char *titleid) {
   return res < 0 ? res : 1;
 }
 
+int installVpk(const char *vpk, FileProcessParam *param, char *titleid) {
+  return installVpkWithTitle(vpk, param, titleid, NULL);
+}
+
 int installAppFolder(const char *folder, FileProcessParam *param, char *titleid) {
+  char parsed[12] = { 0 };
+  if (!titleid) titleid = parsed;
   int res = folderTitleId(folder, titleid);
   if (res < 0) return res;
+  if (!strcmp(titleid, FM_TITLEID)) return (int)0x80010010;
 
   removePath(FM_PACKAGE_DIR, NULL);
   res = copyPath(folder, FM_PACKAGE_DIR, param);

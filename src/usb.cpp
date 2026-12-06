@@ -1,6 +1,8 @@
 /* USB mass-storage flow adapted from VitaShell/FMVita by TheFloW. */
 #include <sdk_compat.h>
 #include <psp2/io/stat.h>
+#include <psp2/io/dirent.h>
+#include <psp2/usbstorvstor.h>
 #include <psp2/appmgr.h>
 #include <stdio.h>
 #include "settings.h"
@@ -10,17 +12,13 @@
 
 extern "C" int sceMtpIfStopDriver(int mode);
 extern "C" int sceMtpIfStartDriver(int mode);
-extern "C" int sceUsbstorVStorSetDeviceInfo(const char *name, const char *version);
-extern "C" int sceUsbstorVStorSetImgFilePath(const char *path);
-extern "C" int sceUsbstorVStorStart(int type);
-extern "C" int sceUsbstorVStorStop(void);
 extern "C" int vshIoUmount(int id, int mode, int zero1, int zero2);
+extern "C" int _vshIoMount(int id, const char *path, int permission, void *options);
 
 namespace {
 	SceUID s_module = -1;
 	bool s_storageStarted = false;
 	bool s_mtpStopped = false;
-	const int kFatDevice = 1;
 
 	void UsbLog(const char *step, int32_t result)
 	{
@@ -34,14 +32,27 @@ namespace {
 
 	bool Exists(const char *path)
 	{
-		SceIoStat stat;
-		return sceIoGetstat(path, &stat) >= 0;
+		const SceUID fd = sceIoDopen(path);
+		if (fd < 0) return false;
+		sceIoDclose(fd);
+		return true;
+	}
+
+	bool CanOpenDevice(const char *path)
+	{
+		const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+		UsbLog(path, fd < 0 ? fd : 0);
+		if (fd < 0) return false;
+		sceIoClose(fd);
+		return true;
 	}
 
 	void Remount(int id)
 	{
 		vshIoUmount(id, 0, 0, 0);
 		vshIoUmount(id, 1, 0, 0);
+		uint32_t options[3] = {};
+		UsbLog("Mount", _vshIoMount(id, NULL, 0, options));
 	}
 }
 
@@ -50,13 +61,18 @@ const char *usb::DevicePath(Device device)
 	switch (device)
 	{
 	case Device_MemoryCard:
-		if (Exists("xmc0:")) return "sdstor0:xmc-lp-ign-userext";
-		return "sdstor0:int-lp-ign-userext";
+		if (CanOpenDevice("sdstor0:xmc-lp-ign-userext")) return "sdstor0:xmc-lp-ign-userext";
+		if (CanOpenDevice("sdstor0:int-lp-ign-userext")) return "sdstor0:int-lp-ign-userext";
 		break;
-	case Device_GameCard: return "sdstor0:gcd-lp-ign-gamero";
-	case Device_SD2Vita: return "sdstor0:gcd-lp-ign-entire";
+	case Device_GameCard:
+		if (CanOpenDevice("sdstor0:gcd-lp-ign-gamero")) return "sdstor0:gcd-lp-ign-gamero";
+		break;
+	case Device_SD2Vita:
+		if (CanOpenDevice("sdstor0:gcd-lp-ign-entire")) return "sdstor0:gcd-lp-ign-entire";
+		break;
 	case Device_PSVSD:
-		return "sdstor0:uma-pp-act-a";
+		if (CanOpenDevice("sdstor0:uma-pp-act-a")) return "sdstor0:uma-pp-act-a";
+		if (CanOpenDevice("sdstor0:uma-lp-act-entire")) return "sdstor0:uma-lp-act-entire";
 		break;
 	default: break;
 	}
@@ -69,11 +85,12 @@ int32_t usb::Stop()
 {
 	if (s_module < 0) return 0;
 	int32_t result = 0;
+	const bool remount = s_storageStarted;
 	if (s_storageStarted)
 	{
 		int32_t rc = sceUsbstorVStorStop();
 		UsbLog("VStorStop", rc);
-		if (rc < 0) result = rc;
+		if (rc < 0) return rc;
 		s_storageStarted = false;
 	}
 	if (s_mtpStopped)
@@ -87,6 +104,7 @@ int32_t usb::Stop()
 	UsbLog("UnloadKernelModule", rc);
 	if (rc < 0 && result >= 0) result = rc;
 	s_module = -1;
+	if (!remount) return result;
 	Remount(0x800);
 	if (Exists("imc0:")) Remount(0xD00);
 	if (Exists("xmc0:")) Remount(0xE00);
@@ -106,20 +124,24 @@ int32_t usb::Toggle(Device device)
 	// Mirror VitaShell's preparation before exposing a filesystem to the PC.
 	int32_t otherApps = sceAppMgrDestroyOtherApp();
 	UsbLog("DestroyOtherApps", otherApps);
-	int32_t res = taiLoadStartKernelModule("app0:module/usbdevice.skprx", 0, NULL, 0);
+	const char *installedModule = "ux0:app/FILEMGR01/module/usbdevice.skprx";
+	SceIoStat moduleStat;
+	if (sceIoGetstat(installedModule, &moduleStat) < 0)
+		installedModule = "app0:module/usbdevice.skprx";
+	int32_t res = taiLoadStartKernelModule(installedModule, 0, NULL, 0);
 	UsbLog("LoadKernelModule", res);
 	if (res < 0) return res;
 	s_module = res;
 	res = sceMtpIfStopDriver(1);
 	UsbLog("MtpStop", res);
-	if (res >= 0) s_mtpStopped = true;
-	else if ((uint32_t)res != 0x8054360C)
+	if (res < 0 && (uint32_t)res != 0x8054360C)
 	{
 		const int32_t error = res;
 		Stop();
 		return error;
 	}
-	res = sceUsbstorVStorSetDeviceInfo("File Manager USB", "0.80");
+	s_mtpStopped = true;
+	res = sceUsbstorVStorSetDeviceInfo("\"PS Vita\" MC", "1.00");
 	UsbLog("DeviceInfo", res);
 	if (res >= 0)
 	{
@@ -128,7 +150,7 @@ int32_t usb::Toggle(Device device)
 	}
 	if (res >= 0)
 	{
-		res = sceUsbstorVStorStart(kFatDevice);
+		res = sceUsbstorVStorStart(SCE_USBSTOR_VSTOR_TYPE_FAT);
 		UsbLog("VStorStart", res);
 	}
 	if (res < 0)

@@ -6,7 +6,8 @@
 
 using namespace paf;
 
-TextInput::TextInput(ui::Widget *parentRoot, const wchar_t *title, const paf::wstring &initial, Callback cb, void *userdata) :
+TextInput::TextInput(ui::Widget *parentRoot, const wchar_t *title, const paf::wstring &initial, Callback cb, void *userdata,
+	bool editImmediately) :
 	m_parentRoot(parentRoot), m_cb(cb), m_userdata(userdata)
 {
 	Plugin::PageOpenParam openParam;
@@ -35,6 +36,11 @@ TextInput::TextInput(ui::Widget *parentRoot, const wchar_t *title, const paf::ws
 	{
 		reinterpret_cast<TextInput *>(userdata)->Finish(false);
 	}, this);
+	if (editImmediately)
+	{
+		m_box->SetFocusedState(true);
+		m_box->BeginEdit();
+	}
 }
 
 TextInput::~TextInput()
@@ -48,6 +54,8 @@ TextInput::~TextInput()
 
 void TextInput::Finish(bool accepted)
 {
+	if (m_finishing) return;
+	m_finishing = true;
 	paf::wstring result;
 	if (accepted)
 	{

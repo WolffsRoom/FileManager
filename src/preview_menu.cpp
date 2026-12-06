@@ -117,6 +117,9 @@ PreviewMenu::PreviewMenu(ui::Widget *parentRoot, const paf::vector<paf::string> 
 	openParam.graphics_flag = 0x80;
 	openParam.overwrite_draw_priority = 8;
 	m_root = g_appPlugin->PageOpen(page_preview, openParam);
+	ui::Widget *deleteOverlay = m_root->FindChild(plane_delete_overlay);
+	deleteOverlay->SetActivate(false);
+	deleteOverlay->Hide(common::transition::Type_Reset);
 
 	m_parentRoot->SetActivate(false);
 
@@ -588,14 +591,15 @@ void PreviewMenu::OnOptions()
 	if (m_videoActive)
 	{
 		paf::vector<OptionMenu::Button> buttons;
-		OptionMenu::Button speed, exportVideo;
-		const int32_t values[] = { 100, 200 };
-		int32_t current = m_videoPlayer.Speed(), next = values[0];
-		for (uint32_t i = 0; i < 2; ++i) if (values[i] == current) next = values[(i + 1) % 2];
-		if (next == 200) speed.label = g_appPlugin->GetString(msg_video_speed_2);
-		else speed.label = g_appPlugin->GetString(msg_video_speed_1);
+		const uint32_t rates[] = { msg_video_speed_1, msg_video_speed_15, msg_video_speed_2 };
+		for (uint32_t rate : rates)
+		{
+			OptionMenu::Button speed;
+			speed.label = g_appPlugin->GetString(rate);
+			buttons.push_back(speed);
+		}
+		OptionMenu::Button exportVideo;
 		exportVideo.label = g_appPlugin->GetString(msg_music_export);
-		buttons.push_back(speed);
 		buttons.push_back(exportVideo);
 		OptionMenu::Create(g_appPlugin, m_root, &buttons, 0xd098335eu, OptionTag);
 		return;
@@ -616,17 +620,18 @@ void PreviewMenu::OnOptions()
 
 void PreviewMenu::OnOption(int32_t index)
 {
+	if (m_closePending || m_deletePending || m_index < 0 || m_index >= (int32_t)m_paths.size()) return;
 	if (m_videoActive)
 	{
-		if (index == 0)
+		const int32_t values[] = { 100, 150, 200 };
+		if (index >= 0 && index < (int32_t)(sizeof(values) / sizeof(values[0])))
 		{
-			const int32_t values[] = { 100, 200 };
-			int32_t next = 100;
-			for (uint32_t i = 0; i < 2; ++i) if (values[i] == m_videoPlayer.Speed()) next = values[(i + 1) % 2];
-			int32_t result = m_videoPlayer.SetSpeed(next);
-			if (result < 0) dialog::OpenError(g_appPlugin, result);
+			if (values[index] == m_videoPlayer.Speed()) return;
+			int32_t result = m_videoPlayer.SetSpeed(values[index]);
+			if (result < 0) dialog::OpenOk(g_appPlugin, NULL,
+				g_appPlugin->GetString(msg_video_speed_unavailable));
 		}
-		else if (index == 1)
+		else if (index == 3)
 		{
 			uint64_t value = 0;
 			SceIoStat stat; memset(&stat, 0, sizeof(stat));
@@ -651,14 +656,11 @@ void PreviewMenu::OnOption(int32_t index)
 	}
 	else if (index == 3)
 	{
-		m_deletePending = true;
-		const paf::string &path = m_paths.at(m_index);
-		const char *slash = strrchr(path.c_str(), '/');
-		paf::wstring name;
-		common::Utf8ToUtf16(slash ? slash + 1 : path.c_str(), &name);
-		dialog::OpenTwoButtonIcon(g_appPlugin, g_appPlugin->GetString(msg_confirm_delete_title),
-			name.c_str(), msg_opt_delete, msg_cancel,
-			g_appPlugin->GetTexture(tex_new_trash));
+		paf::vector<paf::string> paths;
+		m_deletePath = m_paths.at(m_index);
+		paths.push_back(m_deletePath);
+		m_deletePending = dialog::OpenDelete(g_appPlugin, m_root, paths,
+			m_root->FindChild(plane_delete_overlay), m_root->FindChild(plane_content_page_preview));
 		return;
 	}
 	ApplyImageTransform();
@@ -690,13 +692,18 @@ void PreviewMenu::OnDeleteAnswer(int32_t buttonCode)
 {
 	if (!m_deletePending) return;
 	m_deletePending = false;
-	if ((buttonCode != dialog::ButtonCode_Yes && buttonCode != dialog::ButtonCode_Ok) ||
-		m_index < 0 || m_index >= (int32_t)m_paths.size()) return;
-	paf::string removed = m_paths.at(m_index);
+	paf::string removed = m_deletePath;
+	m_deletePath.clear();
+	if (buttonCode != dialog::ButtonCode_Yes || removed.empty()) return;
+	int32_t index = -1;
+	for (uint32_t i = 0; i < m_paths.size(); ++i)
+		if (m_paths.at(i) == removed) { index = i; break; }
+	if (index < 0) return;
 	int32_t ret = sceIoRemove(removed.c_str());
 	if (ret < 0) { dialog::OpenError(g_appPlugin, ret); return; }
 	shortcuts::RemovePath(removed);
 	m_filesChanged = true;
+	m_index = index;
 	RemoveCurrentPath();
 }
 
@@ -711,6 +718,12 @@ void PreviewMenu::RemoveCurrentPath()
 
 void PreviewMenu::OnImageTouch()
 {
+	if (m_closePending || m_deletePending || !m_root->IsActivated())
+	{
+		m_touchActive = false;
+		m_pinchActive = false;
+		return;
+	}
 	if (!m_imageActive || m_videoActive)
 		return;
 
@@ -783,7 +796,10 @@ bool PreviewMenu::StartVideo(const char *path)
 		return false;
 	}
 	m_controls->Show(common::transition::Type_Reset);
-	m_frameCounter = 0;
+	m_videoUiTick = 0;
+	m_boundVideoFrame = NULL;
+	m_videoSlider->SetValue(0.0f, false);
+	m_time->SetString(L"00:00");
 	m_videoActive = true;
 	m_paused = false;
 	m_frameShown = false;
@@ -823,13 +839,19 @@ void PreviewMenu::OnVideoFrame()
 		return;
 	}
 	intrusive_ptr<graph::Surface> surface = m_videoPlayer.Frame();
-	if (surface.get()) m_plane->SetTexture(surface, 0, 0);
-	else if (!m_videoPlayer.HasFirstFrame()) m_plane->Hide(common::transition::Type_Reset);
+	if (surface.get() && surface.get() != m_boundVideoFrame)
+	{
+		m_plane->SetTexture(surface, 0, 0);
+		m_boundVideoFrame = surface.get();
+	}
 	m_duration = m_videoPlayer.Duration();
 	m_paused = m_videoPlayer.IsPaused();
 
-	if (m_frameCounter++ % 15 == 0)
+	const uint64_t tick = sceKernelGetProcessTimeWide();
+	if (!m_videoUiTick || tick - m_videoUiTick >= 200000 ||
+		(!m_frameShown && m_videoPlayer.HasFirstFrame()))
 	{
+		m_videoUiTick = tick;
 		uint64_t now = m_videoPlayer.CurrentTime();
 		char a[16], b[16], line[40];
 		FormatTime(a, sizeof(a), now);

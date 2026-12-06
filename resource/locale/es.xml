@@ -28,7 +28,9 @@
   <string src="Actualizar LiveArea" id="msg_opt_refresh_livearea" />
   <string src="Decrypt" id="msg_decrypt" />
   <string src="Undo" id="msg_undo" />
-  <string src="Delete" id="msg_confirm_delete_title" />
+  <string src="Eliminar archivos:" id="msg_confirm_delete_title" />
+  <string src="%u archivos:" id="msg_delete_file_count" />
+  <string src="Esta acción no se puede deshacer." id="msg_delete_warning" />
   <string src="Delete the selected items? This cannot be undone." id="msg_confirm_delete" />
   <string src="Delete:&#10;%s&#10;&#10;This cannot be undone." id="msg_confirm_delete_item" />
   <string src="Por favor, espera..." id="msg_wait" />
@@ -75,6 +77,10 @@
   <string src="Plugins" id="msg_shortcut_plugins" />
   <string src="%s of %s free" id="msg_free_of" />
   <string src="M&#xE1;s" id="msg_opt_more" />
+  <string src="Organizar" id="msg_quick_files" />
+  <string src="Herramientas" id="msg_quick_tools" />
+  <string src="Conexiones" id="msg_quick_connections" />
+  <string src="Volver" id="msg_quick_back" />
   <string src="Favorite" id="msg_opt_add_shortcut" />
   <string src="Remove Shortcut" id="msg_opt_remove_shortcut" />
   <string src="FTP Server" id="msg_ftp_server" />
@@ -104,11 +110,11 @@
   <string src="Keep both" id="msg_keep_both" />
   <string src="&#xBF;Quieres instalar este paquete?" id="msg_install_confirm" />
   <string src="Instalando..." id="msg_installing" />
-  <string src="Instalación en segundo plano" id="msg_bg_install_title" />
-  <string src="Este VPK tiene más de 100 MB. ¿Prepararlo en segundo plano y finalizar mediante el módulo del sistema?" id="msg_bg_install_question" />
-  <string src="Segundo plano" id="msg_bg_install_button" />
+  <string src="Instalar en LiveArea" id="msg_bg_install_title" />
+  <string src="Este VPK tiene más de 100 MB. ¿Prepararlo y enviarlo a la cola de LiveArea? Puede seguir usando File Manager." id="msg_bg_install_question" />
+  <string src="LiveArea" id="msg_bg_install_button" />
   <string src="Instalar ahora" id="msg_bg_install_now" />
-  <string src="La preparación comenzó en segundo plano. Puede seguir navegando; mantenga la aplicación abierta hasta la confirmación final." id="msg_bg_install_queued" />
+  <string src="VPK añadido a la cola de LiveArea. Puede seguir navegando. La instalación terminará al cerrar File Manager y volver a LiveArea." id="msg_bg_install_queued" />
   <string src="La instalación en segundo plano terminó. La aplicación ya está en la pantalla de inicio." id="msg_bg_install_done" />
   <string src="Installed (%s). It is now on the home screen." id="msg_install_done" />
   <string src="Themes" id="msg_set_themes" />
@@ -126,6 +132,7 @@
   <string src="Animación de navegación" id="msg_set_navigation" />
   <string src="Predeterminado" id="msg_navigation_native" />
   <string src="Simplificado" id="msg_navigation_simple" />
+  <string src="Slider" id="msg_navigation_slider" />
   <string src="Disabled" id="msg_disabled" />
   <string src="Enabled" id="msg_enabled" />
   <string src="Idioma" id="msg_set_language" />
@@ -159,6 +166,8 @@
   <string src="SD2Vita" id="msg_usb_sd2vita" />
   <string src="PSVSD" id="msg_usb_psvsd" />
   <string src="Escaneando c&#xF3;digos QR..." id="msg_qr_scanning" />
+  <string src="Código detectado" id="msg_qr_detected" />
+  <string src="El código es demasiado largo o contiene datos no compatibles." id="msg_qr_invalid" />
   <string src="The rear camera could not be opened." id="msg_qr_camera_error" />
   <string src="QR Code Result" id="msg_qr_result" />
   <string src="Open this QR link?" id="msg_qr_open_title" />
@@ -203,7 +212,7 @@
   <string src="Cliente conectado (nombre no disponible)" id="msg_ftp_client_private" />
   <string src="Trash" id="msg_shortcut_trash" />
   <string src="About" id="msg_set_about" />
-  <string src="File Manager 0.9&#10;&#10;Made by Wolff, File Manager is a file explorer for the PS Vita that brings together what VitaShell and FileManager Vita (FMVita, a fork of VitaShell) can do, in the system&#x27;s own interface: the same menus, sounds and transitions as Sony&#x27;s apps.&#10;&#10;Built with: ScePaf, the system UI framework (reverse engineering by GrapheneCt); NetStream and BetterHomebrewBrowser as references; VitaShell by TheFloW; ftpvita by xerpi; libarchive, libpng, zlib and libmad. Icons: Icons8.&#10;&#10;Licensed under GPLv3." id="msg_about_text" />
+  <string src="File Manager 1.01 (test)&#10;&#10;Made by Wolff, File Manager is a file explorer for the PS Vita that brings together what VitaShell and FileManager Vita (FMVita, a fork of VitaShell) can do, in the system&#x27;s own interface: the same menus, sounds and transitions as Sony&#x27;s apps.&#10;&#10;Built with: ScePaf, the system UI framework (reverse engineering by GrapheneCt); NetStream and BetterHomebrewBrowser as references; VitaShell by TheFloW; ftpvita by xerpi; libarchive, libpng, zlib and libmad. Icons: Icons8.&#10;&#10;Licensed under GPLv3." id="msg_about_text" />
   <string src="Wi-Fi is off" id="msg_wifi_off_title" />
   <string src="Tienes que activar la conexi&#xF3;n Wi-Fi para usar esta funci&#xF3;n." id="msg_wifi_off" />
   <string src="Open settings" id="msg_network_settings" />
@@ -237,13 +246,87 @@
   <string src="Flip vertically" id="msg_preview_invert" />
   <string src="Listen in background" id="msg_music_background" />
   <string src="Exportar multimedia" id="msg_music_export" />
-  <string src="Velocidad: 1x" id="msg_video_speed_1" />
-  <string src="Velocidad: 1,5x" id="msg_video_speed_15" />
-  <string src="Velocidad: 2x" id="msg_video_speed_2" />
-  <string src="Mostrar onda sonora" id="msg_music_waveform" />
-  <string src="Pantalla apagada" id="msg_music_screen_off" />
+  <string src="1x" id="msg_video_speed_1" />
+  <string src="1,5x" id="msg_video_speed_15" />
+  <string src="2x" id="msg_video_speed_2" />
+  <string src="Ondas" id="msg_music_waveform" />
+  <string src="Simple" id="msg_music_screen_off" />
+  <string src="Ajusta la interfaz y sus elementos" id="msg_interface_desc" />
+  <string src="Ver los controles" id="msg_commands_desc" />
   <string src="Music exported successfully." id="msg_music_export_done" />
   <string src="Open in Music" id="msg_music_open_native" />
   <string src="Unknown artist" id="msg_music_unknown_artist" />
   <string src="&#xBF;Abrir este enlace del c&#xF3;digo QR?" id="msg_qr_open_title" />
+  <string src="La velocidad solo se puede cambiar durante la reproducción si el vídeo lo permite." id="msg_video_speed_unavailable" />
+  <string src="Por tamaño" id="msg_sort_size" />
+  <string src="Archivos recientes" id="msg_recent" />
+  <string src="¿Ver archivos recientes?" id="msg_set_recent" />
+  <string src="Montaje de volúmenes" id="msg_set_manual_volumes" />
+  <string src="Montar" id="msg_volume_mount" />
+  <string src="Desmontar" id="msg_volume_unmount" />
+  <string src="¿Desmontar este volumen?" id="msg_volume_unmount_confirm" />
+  <string src="Sal de la carpeta y finaliza las operaciones de archivos, USB o FTP antes de continuar." id="msg_volume_busy" />
+  <string src="Renombrar aplicación" id="msg_install_rename" />
+  <string src="Escribe un nombre válido de hasta 51 bytes en UTF-8." id="msg_install_rename_invalid" />
+  <string src="Calcular SHA-1" id="msg_calc_sha1" />
+  <string src="Inst. todos" id="msg_install_all" />
+  <string src="¿Instalar %u VPK en orden?" id="msg_install_queue_confirm" />
+  <string src="Instalados: %u · Fallos: %u · Pendientes: %u" id="msg_install_queue_result" />
+  <string src="Categoría" id="msg_sfo_category" />
+  <string src="Archivo SFO inválido." id="msg_sfo_invalid" />
+  <string src="Comparar" id="msg_sha1_compare" />
+  <string src="Introduce el SHA-1 esperado" id="msg_sha1_expected" />
+  <string src="El SHA-1 coincide." id="msg_sha1_match" />
+  <string src="El SHA-1 no coincide." id="msg_sha1_mismatch" />
+  <string src="Introduce los 40 dígitos hexadecimales." id="msg_sha1_invalid" />
+  <string src="Interfaz" id="msg_set_interface" />
+  <string src="Definir color" id="msg_set_theme_color" />
+  <string src="¿Mostrar color sólido?" id="msg_set_solid_theme" />
+  <string src="Minimizar música al volver" id="msg_set_auto_minimize_music" />
+  <string src="Reproductor MP3" id="msg_set_mp3_player" />
+  <string src="Animación de vista previa" id="msg_set_music_animation" />
+  <string src="Normal" id="msg_music_anim_normal" />
+  <string src="Genius" id="msg_music_anim_genius" />
+  <string src="Fade" id="msg_music_anim_fade" />
+  <string src="Ver contenido" id="msg_archive_browse" />
+  <string src="Extraer selección" id="msg_archive_extract_selection" />
+  <string src="Contraseña del ZIP" id="msg_archive_password" />
+  <string src="Contraseña del ZIP incorrecta" id="msg_archive_wrong_password" />
+  <string src="Ver hexadecimal" id="msg_diag_hex" />
+  <string src="Informe de error" id="msg_diag_dump" />
+  <string src="Anterior" id="msg_diag_previous" />
+  <string src="Siguiente" id="msg_diag_next" />
+  <string src="Ir a la posición" id="msg_diag_jump" />
+  <string src="Ir a la posición hexadecimal" id="msg_diag_jump_title" />
+  <string src="Introduce una posición hexadecimal dentro del archivo." id="msg_diag_bad_offset" />
+  <string src="Archivo vacío" id="msg_diag_empty" />
+  <string src="No se pudo leer este informe de error de Vita." id="msg_diag_invalid_dump" />
+  <string src="Causa" id="msg_diag_cause" />
+  <string src="Hilo" id="msg_diag_thread" />
+  <string src="Dirección de la instrucción" id="msg_diag_pc" />
+  <string src="Módulo" id="msg_diag_module" />
+  <string src="Dirección del fallo" id="msg_diag_fault" />
+  <string src="Instrucción indefinida" id="msg_diag_undefined_instruction" />
+  <string src="Error al cargar la instrucción" id="msg_diag_prefetch_abort" />
+  <string src="Error de acceso a memoria" id="msg_diag_data_abort" />
+  <string src="División por cero" id="msg_diag_division" />
+  <string src="Causa desconocida" id="msg_diag_unknown_cause" />
+  <string src="Actualizar File Manager" id="msg_self_update_title" />
+  <string src="File Manager se cerrará para actualizarse. Después, ábrelo desde LiveArea." id="msg_self_update_question" />
+  <string src="Actualizar" id="msg_self_update_button" />
+  <string src="Older than the installed version." id="msg_self_older" />
+  <string src="One version lacks build metadata: order unknown." id="msg_self_unknown" />
+  <string src="Newer than the installed version." id="msg_self_newer" />
+  <string src="Update confirmed. The installed version is running." id="msg_self_verified" />
+  <string src="Installed build" id="msg_self_build_label" />
+  <string src="Update not completed. Check the installed version in About." id="msg_self_failed" />
+  <string src="Installation finished, but this running version does not match the package. Check LiveArea." id="msg_self_unverified" />
+  <string src="Reinstall the current version? File Manager will close." id="msg_self_same_question" />
+  <string src="Downgrade" id="msg_self_revert" />
+  <string src="Installed: %s | Build: %s" id="msg_self_installed_version" />
+  <string src="This version is already installed." id="msg_self_same" />
+  <string src="VPK build: %s" id="msg_self_package_build" />
+  <string src="Install the older version? File Manager will close." id="msg_self_older_question" />
+  <string src="Reinstall" id="msg_self_reinstall" />
+  <string src="Update pending. Check the task in LiveArea." id="msg_self_pending" />
 </stringset>

@@ -13,6 +13,7 @@ class MusicMenu
 {
 public:
 
+	static void Open(paf::ui::Widget *parentRoot, const paf::vector<paf::string> &paths, int32_t index);
 	MusicMenu(paf::ui::Widget *parentRoot, const paf::vector<paf::string> &paths, int32_t index);
 	~MusicMenu();
 
@@ -41,6 +42,11 @@ private:
 
 	void ShowCover(const char *path, int32_t type, int32_t offset, int32_t length);
 	void StartGenie(bool expanding);
+	void AnimateGenie(float progress, bool expanding);
+	bool PrepareGenius();
+	void AnimateGeniusBands(float collapse);
+	void ApplySimpleLayout(float amount);
+	void UpdateSimpleLayout();
 	void UpdateWaveform();
 	void UpdateSeekPreview(float percent);
 	int32_t ExportCurrent(bool notify);
@@ -50,8 +56,10 @@ private:
 	paf::ui::Widget *m_background;
 	paf::ui::Widget *m_cover;
 	paf::ui::Widget *m_coverShadow;
-	static const int32_t GenieSlices = 6;
-	paf::ui::Widget *m_genie[GenieSlices];
+	paf::ui::Widget *m_geniusLayer;
+	static const unsigned GeniusBands = 24;
+	paf::ui::Widget *m_geniusBands[GeniusBands] = {};
+	int32_t m_musicAnimation = 0;
 	paf::intrusive_ptr<paf::graph::Surface> m_coverSurface;
 	paf::ui::Widget *m_title;
 	paf::ui::Widget *m_artist;
@@ -64,6 +72,8 @@ private:
 	paf::ui::Widget *m_waveBars[WaveBars];
 	float m_waveLevels[WaveBars];
 	paf::ui::Widget *m_screenOffButton;
+	paf::ui::Widget *m_controls;
+	paf::ui::Widget *m_transport;
 	paf::ui::Widget *m_playButton;
 	paf::ui::Widget *m_playGlyph;
 	paf::ui::Widget *m_pauseGlyph;
@@ -76,12 +86,14 @@ private:
 	bool m_seekChanging;
 	bool m_minimized;
 	bool m_minimizePending;
-	int32_t m_minimizeFrames;
 	bool m_restorePending;
-	int32_t m_restoreFrames;
+	uint64_t m_genieStarted = 0;
 	bool m_waveformVisible;
 	bool m_hasCover;
 	bool m_screenOff;
+	uint64_t m_simpleStarted = 0;
+	float m_simpleAmount = 0.0f;
+	float m_simpleFrom = 0.0f;
 	uint64_t m_screenTapTick;
 	int32_t m_screenTapCount;
 };

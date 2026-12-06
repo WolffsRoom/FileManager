@@ -144,6 +144,8 @@ namespace {
 			return a->modified > b->modified;
 		if (mode == 2 && a->kind != b->kind)
 			return a->kind < b->kind;
+		if (mode == 3 && !a->isDir && a->size != b->size)
+			return a->size > b->size;
 		return strnatcasecmp(a->name.c_str(), b->name.c_str()) < 0;
 	}
 
@@ -168,7 +170,7 @@ namespace {
 		}
 	}
 
-	int AddPsarcEntry(const char *name, int isDir, uint64_t size, void *userdata)
+	int AddArchiveEntry(const char *name, int isDir, uint64_t size, void *userdata)
 	{
 		fs::EntryList *out = static_cast<fs::EntryList *>(userdata);
 		fs::Entry *e = new fs::Entry();
@@ -199,11 +201,43 @@ bool fs::IsGameFormat(const char *name)
 
 const char *const fs::k_systemPath = "::system";
 const char *const fs::k_ftpPath = "::ftp";
+const char *const fs::k_recentPath = "::recent";
 
 namespace {
 	paf::vector<paf::string> s_shortcuts;
 	bool s_shortcutsLoaded = false;
 	const char *const k_shortcutsFile = "ux0:data/FileManager/shortcuts.txt";
+	const char *const k_recentFile = FM_DATA_DIR "/recent.txt";
+	const uint32_t k_recentLimit = 15;
+	char s_recent[k_recentLimit][1025];
+	uint32_t s_recentCount = 0;
+	bool s_recentLoaded = false;
+	thread::Mutex s_recentLock("FM::Recent");
+
+	void LoadRecent()
+	{
+		if (s_recentLoaded) return;
+		s_recentLoaded = true;
+		SceUID fd = sceIoOpen(k_recentFile, SCE_O_RDONLY, 0);
+		if (fd < 0) return;
+		char *buffer = (char *)malloc(k_recentLimit * 1025 + 1);
+		if (!buffer) { sceIoClose(fd); return; }
+		const int length = sceIoRead(fd, buffer, k_recentLimit * 1025);
+		sceIoClose(fd);
+		if (length > 0)
+		{
+			buffer[length] = 0;
+			for (char *line = buffer, *end; s_recentCount < k_recentLimit &&
+				(end = strchr(line, '\n')); line = end + 1)
+			{
+				*end = 0;
+				const size_t size = end - line;
+				if (*line && *line != ':' && strchr(line, ':') && size < sizeof(s_recent[0]))
+					memcpy(s_recent[s_recentCount++], line, size + 1);
+			}
+		}
+		free(buffer);
+	}
 
 	void SaveShortcuts()
 	{
@@ -338,7 +372,7 @@ void shortcuts::RenamePath(const paf::string &oldPath, const paf::string &newPat
 
 bool fs::IsRootStyle(const paf::string &path)
 {
-	return path.empty() || strcmp(path.c_str(), k_systemPath) == 0;
+	return path.empty() || path == k_systemPath || path == k_recentPath;
 }
 
 static void AddDevices(fs::EntryList *out, bool system)
@@ -458,6 +492,8 @@ void fs::ListRoot(EntryList *out)
 	e->capacity = 0;
 	e->modified = 0;
 	out->push_back(e);
+	if (settings::Get().showRecent)
+		out->push_back(NewRootEntry(k_recentPath, k_recentPath, msg_recent, tex_ui_history, true));
 }
 
 void fs::ListSystem(EntryList *out)
@@ -465,11 +501,64 @@ void fs::ListSystem(EntryList *out)
 	AddDevices(out, true);
 }
 
+void fs::ListRecent(EntryList *out)
+{
+	thread::MutexLock guard(&s_recentLock);
+	LoadRecent();
+	for (uint32_t i = 0; i < s_recentCount; ++i)
+	{
+		const char *path = s_recent[i];
+		SceIoStat stat;
+		if (sceIoGetstat(path, &stat) < 0) continue;
+		const bool folder = SCE_S_ISDIR(stat.st_mode);
+		const char *name = strrchr(path, '/');
+		Entry *entry = NewRootEntry(name ? name + 1 : path, path, 0,
+			folder ? tex_ui_favorite_folder : tex_ui_favorite_file, folder);
+		entry->kind = folder ? Kind_Folder : KindForName(path);
+		entry->size = stat.st_size;
+		out->push_back(entry);
+	}
+}
+
+void fs::RecordRecent(const paf::string &path)
+{
+	if (!settings::Get().showRecent || path.empty() || path.c_str()[0] == ':' ||
+		path.size() > 1024 || strchr(path.c_str(), '\n')) return;
+	SceIoStat stat;
+	if (sceIoGetstat(path.c_str(), &stat) < 0) return;
+	thread::MutexLock guard(&s_recentLock);
+	LoadRecent();
+	uint32_t position = 0;
+	while (position < s_recentCount && strcasecmp(path.c_str(), s_recent[position]) != 0)
+		++position;
+	if (s_recentCount && position == 0) return;
+	if (position == s_recentCount && s_recentCount < k_recentLimit) ++s_recentCount;
+	if (position == k_recentLimit) --position;
+	::memmove(s_recent + 1, s_recent, position * sizeof(s_recent[0]));
+	memcpy(s_recent[0], path.c_str(), path.size() + 1);
+	SceUID fd = sceIoOpen(k_recentFile, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+	if (fd < 0) return;
+	for (uint32_t i = 0; i < s_recentCount; ++i)
+	{
+		const size_t length = strlen(s_recent[i]);
+		if (sceIoWrite(fd, s_recent[i], length) != (int)length ||
+			sceIoWrite(fd, "\n", 1) != 1) break;
+	}
+	sceIoClose(fd);
+}
+
+int32_t fs::ListArchive(const ArchiveIndex *index, const char *path, EntryList *out)
+{
+	int32_t res = archiveIndexList(index, path, AddArchiveEntry, out);
+	if (res >= 0) Sort(out);
+	return res;
+}
+
 int32_t fs::ListDirectory(const char *path, EntryList *out)
 {
 	if (psarcContainsPath(path))
 	{
-		int32_t res = psarcList(path, AddPsarcEntry, out);
+		int32_t res = psarcList(path, AddArchiveEntry, out);
 		if (res >= 0) Sort(out);
 		return res;
 	}
