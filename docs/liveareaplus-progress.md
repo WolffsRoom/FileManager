@@ -11,6 +11,12 @@ wait and promotion timing. It preserves the existing ZIP safety/CRC checks,
 buffer sizes, metadata handling and foreground requirement before promotion.
 Its resident installer module builds successfully with VitaSDK.
 
+The native helper refuses competing download hooks when LiveAreaPlus is already
+resident. Delegation and File Manager settings/installer support remain pending,
+so the experimental plugin must not be activated as a finished replacement.
+ZIP extraction rejects reserved metadata aliases and duplicate SFO/executable
+entries. Payload creation is exclusive to reject case-insensitive collisions.
+
 The VPK now includes `sce_sys/liveareaplus.ini`, declaring File Manager's search
 URL, independent test update feed and optional store-hiding request. This is
 metadata only: an absent or unsupported plugin leaves native behavior intact.

@@ -275,6 +275,12 @@ static int server(SceSize, void *)
 
 int fm_native_queue_init()
 {
+    // Reciprocal ownership guard: LP may have started before this helper was
+    // requested. Until a delegation adapter exists, never add competing hooks.
+    tai_module_info_t unified = {};
+    unified.size = sizeof(unified);
+    if (taiGetModuleInfo("LiveAreaPlus", &unified) >= 0)
+        return (int)0x80010010;
     tai_module_info_t info = {};
     info.size = sizeof(info);
     int result = taiGetModuleInfo("SceShell", &info);

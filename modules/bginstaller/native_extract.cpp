@@ -37,7 +37,7 @@ static int begin(void *user, const char *name, uint64_t) {
         *p=0;int result=lp_ensure_directory(&files->directories,files->path,make_directory,nullptr);*p='/';
         if(result<0)return result;
     }
-    files->output=sceIoOpen(files->path,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0666);
+    files->output=sceIoOpen(files->path,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_EXCL,0666);
     return files->output<0?files->output:1;
 }
 static int write_data(void *user,const void *buffer,size_t size) {

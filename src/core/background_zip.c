@@ -153,13 +153,13 @@ int fm_zip_extract(FmZipIo *io, uint32_t sfo_crc) {
             if(!zip64)goto done;
         }
         const char *name=s->name;while(name[0]=='.'&&name[1]=='/')name+=2;
-        if(!safe_name(name) || offset>=cd || read_at(io,offset,local,30)<0 || u32(local)!=0x04034b50 ||
+        if(!safe_name(name) || fm_zip_reserved_alias(name) || offset>=cd || read_at(io,offset,local,30)<0 || u32(local)!=0x04034b50 ||
             u16(local+8)!=method || u16(local+6)!=flags || u16(local+26)!=name_size ||
             read_at(io,offset+30,s->local,name_size)<0 || memcmp(s->local,s->name,name_size))goto done;
         uint64_t data=offset+30+name_size+u16(local+28);
         if(data>cd || compressed>cd-data)goto done;
-        if(!strcmp(name,"sce_sys/param.sfo")) {if(u32(header+16)!=sfo_crc)goto done;found_sfo=1;}
-        if(!strcmp(name,"eboot.bin") && expected)found_eboot=1;
+        if(!strcmp(name,"sce_sys/param.sfo")) {if(found_sfo||!expected||u32(header+16)!=sfo_crc)goto done;found_sfo=1;}
+        if(!strcmp(name,"eboot.bin")) {if(found_eboot||!expected)goto done;found_eboot=1;}
         if(name[strlen(name)-1]=='/')continue;
         int action=io->begin(io->user,name,expected);
         if(action<0){result=action;goto done;}
