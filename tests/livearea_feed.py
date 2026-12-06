@@ -14,15 +14,15 @@ spec.loader.exec_module(feed)
 vpk = root / "build/FileManager.vpk"
 with tempfile.TemporaryDirectory(dir=root / "build") as folder:
     folder = pathlib.Path(folder)
-    name = feed.generate(vpk, "v1.01-test-20261206", folder)
+    name = feed.generate(vpk, "v1.02-test-20261206", folder)
     xml = ET.parse(folder / "FILEMGR01-ver.xml").getroot()
     package = xml.find("tag/package")
     data = vpk.read_bytes()
     assert xml.attrib["titleid"] == "FILEMGR01"
-    assert package.attrib["version"] == "01.01"
+    assert package.attrib["version"] == "01.02"
     assert int(package.attrib["size"]) == len(data)
     assert package.attrib["sha1sum"] == hashlib.sha1(data).hexdigest()
-    assert package.attrib["url"].endswith("/v1.01-test-20261206/" + name)
+    assert package.attrib["url"].endswith("/v1.02-test-20261206/" + name)
     assert package.attrib["content_id"] == feed.CONTENT_ID
     for bad in ("../latest", "v1?bad", "latest"):
         try:
@@ -33,8 +33,8 @@ with tempfile.TemporaryDirectory(dir=root / "build") as folder:
             raise AssertionError("Invalid release tag accepted")
     with zipfile.ZipFile(vpk) as archive:
         original = archive.read("sce_sys/param.sfo")
-        assert feed.sfo_fields(original)["CATEGORY"] == "gda"
-        for before, after in ((b"FILEMGR01", b"WRONG0001"), (b"gda\0", b"gd\0\0")):
+        assert feed.sfo_fields(original)["CATEGORY"] == "gdc"
+        for before, after in ((b"FILEMGR01", b"WRONG0001"), (b"gdc\0", b"gda\0")):
             changed = folder / "wrong.vpk"
             with zipfile.ZipFile(changed, "w") as target:
                 for entry in archive.infolist():
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(dir=root / "build") as folder:
                         payload = payload.replace(before, after)
                     target.writestr(copy.copy(entry), payload)
             try:
-                feed.generate(changed, "v1.01-test-20261206", folder)
+                feed.generate(changed, "v1.02-test-20261206", folder)
             except ValueError:
                 pass
             else:

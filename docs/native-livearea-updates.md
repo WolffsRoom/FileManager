@@ -16,8 +16,10 @@ alone does not publish a newer installable version.
   and Refresh for FILEMGR01 using SceLsdb, and redirects only FILEMGR01's native
   `search:` requests to
   <https://wolffsroom.github.io/WolffsStore/WolffsRoom/FileManager/>.
-- The VPK uses `CATEGORY=gda` (application), preserving the same title ID and
-  stable content ID. This removes game savedata/PlayStation Plus behavior.
+- The VPK uses `CATEGORY=gdc` (downloadable non-game application), preserving
+  the title ID, stable content ID and native appmeta asset location. `gda` is
+  reserved for system apps and was withdrawn after a Vita LiveArea error.
+  The Plus button and native controls still require a hardware check.
 - File Manager's existing background installer remains responsible for local
   VPK operations. The native release updater uses its own title-scoped queue.
 
@@ -36,12 +38,12 @@ combination and preserves `ur0:tai/config.txt` before changing it.
 2. Build the VPK and run:
 
    ```sh
-   python3 tools/make_livearea_feed.py build/FileManager.vpk v1.01-test-YYYYMMDD
+   python3 tools/make_livearea_feed.py build/FileManager.vpk v1.02-test-YYYYMMDD
    ```
 
 3. Commit the code and generated feed to `test`. Publish a prerelease pointing
    to that commit, with the exact VPK named
-   `FILEMGR01-01.01-FileManager.vpk`, plus both generated XML files.
+   `FILEMGR01-01.02-FileManager.vpk`, plus both generated XML files.
 4. Verify the public raw feed, release asset size/hash and the installed title's
    version. Never rebuild or alter the asset after generating the feed.
 

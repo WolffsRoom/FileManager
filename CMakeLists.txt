@@ -14,7 +14,7 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "File Manager")
 set(VITA_TITLEID  "FILEMGR01")
-set(VITA_VERSION  "01.01")
+set(VITA_VERSION  "01.02")
 set(VITA_CONTENT_ID "EP9000-${VITA_TITLEID}_00-0000000000000000")
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -27,10 +27,10 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=gnu++11 ${COMMON_FLAGS} -fshort-wch
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-q -Wl,--no-wchar-size-warning -Wl,--wrap=sceIoOpen -Wl,--wrap=sceIoRead -Wl,--wrap=sceIoWrite -Wl,--wrap=sceIoClose")
 set(VITA_MAKE_FSELF_FLAGS "${VITA_MAKE_FSELF_FLAGS} -a 0x2808000000000000")
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1 -d ATTRIBUTE=33408 -d ATTRIBUTE_MINOR=16")
-# Classify this utility as an application, like Content Manager, rather than a
-# game with PlayStation Plus savedata controls. Keep the same stable content ID
+# Classify this utility as a downloadable non-game application (gdc). gda is
+# reserved for system applications, not a homebrew installed on ux0. Keep the stable content ID
 # used by our package signer for future updates of FILEMGR01.
-set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -s CATEGORY=gda -s CONTENT_ID=${VITA_CONTENT_ID}")
+set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -s CATEGORY=gdc -s CONTENT_ID=${VITA_CONTENT_ID}")
 # Localized title shown by the LiveArea (content_manager style) and the system.
 # The spaces are U+00A0: vita.cmake splits these flags on ASCII spaces.
 # TITLE_07 = Portuguese, TITLE_17 = Portuguese (Brazil).

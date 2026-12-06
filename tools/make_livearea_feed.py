@@ -39,7 +39,7 @@ def generate(vpk, tag, output):
         sfo = sfo_fields(archive.read("sce_sys/param.sfo"))
         if sfo.get("TITLE_ID") != TITLE_ID or sfo.get("CONTENT_ID") != CONTENT_ID:
             raise ValueError("VPK identity does not match File Manager")
-        if sfo.get("CATEGORY") != "gda":
+        if sfo.get("CATEGORY") != "gdc":
             raise ValueError("File Manager must be packaged as an application")
         version = sfo.get("APP_VER", "")
         if not re.fullmatch(r"\d{2}\.\d{2}", version):
@@ -60,10 +60,10 @@ def generate(vpk, tag, output):
     ET.SubElement(package, "changeinfo", url=f"{base}/{TITLE_ID}-changeinfo.xml")
     notes = ET.Element("changeinfo")
     ET.SubElement(notes, "changes").text = (
-        "File Manager 1.01 test\n"
+        "File Manager 1.02 test\n"
         "- Verificação e download de atualizações pela LiveArea nativa.\n"
         "- Pesquisa abre a página do File Manager.\n"
-        "- Cadastro de aplicativo sem PlayStation Plus.\n"
+        "- Classificação de aplicativo instalado no cartão (gdc); corrige o cadastro gda da 1.01.\n"
         "- Correções de autoatualização, instalação em segundo plano e seleção."
     )
     output.mkdir(parents=True, exist_ok=True)
