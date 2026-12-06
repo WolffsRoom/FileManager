@@ -13,6 +13,15 @@ the complete native install/start flow was compatible. Do not re-enable it on
 this setup until the incompatibility has been isolated. The 1.03 release was
 withdrawn. Version 1.04 remains available for testing the package and search.
 
+The 3.65 code paths in Download Enabler and VitaHomebrewUpdate overlap at
+`0x50A9E8` (HEAD/GET data) and `0x11644E` (export function). Those are the two
+signature failures observed in the updater log. This establishes an overlap,
+not proof of the sole cause of the freeze. Test the updater without Download
+Enabler, preserve its file/config backup, and require status **2 (READY)**
+before testing native installation. The setup script refuses simultaneous
+activation of the two components.
+Source: <https://github.com/TheOfficialFloW/VitaTweaks/tree/master/DownloadEnabler>.
+
 The existing File Manager local VPK background installer is independent of that
 external updater. It remains available. At launch, it resumes only jobs that
 are actually queued/installing, after the initial listing is loaded. Completed
