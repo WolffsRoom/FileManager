@@ -29,6 +29,7 @@ NoticeMenu::NoticeMenu(ui::Widget *parentRoot, uint32_t title, uint32_t message,
 	openParam.graphics_flag = 0x80;
 	openParam.overwrite_draw_priority = 8;
 	m_root = g_appPlugin->PageOpen(page_notice, openParam);
+	AnimateModal(m_root->FindChild(plane_panel_page_notice));
 	m_parentRoot->SetActivate(false);
 
 	SetString(m_root->FindChild(text_title_page_notice), title);
@@ -97,6 +98,7 @@ AboutMenu::AboutMenu(ui::Widget *parentRoot) : m_parentRoot(parentRoot)
 	openParam.graphics_flag = 0x80;
 	openParam.overwrite_draw_priority = 8;
 	m_root = g_appPlugin->PageOpen(page_about, openParam);
+	AnimateModal(m_root->FindChild(text_about_page_about));
 	m_parentRoot->SetActivate(false);
 
 	theme::ApplyBackground(m_root->FindChild(plane_base_bg_page_about));

@@ -31,158 +31,124 @@
 #include "core/fileops.h"
 
 static int hasEndSlash(const char *path) {
-  return path[strlen(path) - 1] == '/';
+  return path && *path && path[strlen(path)-1]=='/';
 }
 
-int getPathInfo(const char *path, uint64_t *size, uint32_t *folders,
-                uint32_t *files, int (* handler)(const char *path)) {
-  SceUID dfd = sceIoDopen(path);
-  if (dfd >= 0) {
-    int res = 0;
-
-    do {
-      SceIoDirent dir;
-      memset(&dir, 0, sizeof(SceIoDirent));
-
-      res = sceIoDread(dfd, &dir);
-      if (res > 0) {
-        char *new_path = malloc(strlen(path) + strlen(dir.d_name) + 2);
-        snprintf(new_path, MAX_PATH_LENGTH, "%s%s%s", path, hasEndSlash(path) ? "" : "/", dir.d_name);
-
-        if (handler && handler(new_path)) {
-          free(new_path);
-          continue;
-        }
-
-        if (SCE_S_ISDIR(dir.d_stat.st_mode)) {
-          int ret = getPathInfo(new_path, size, folders, files, handler);
-          if (ret <= 0) {
-            free(new_path);
-            sceIoDclose(dfd);
-            return ret;
-          }
-        } else {
-          if (size)
-            (*size) += dir.d_stat.st_size;
-
-          if (files)
-            (*files)++;
-        }
-
-        free(new_path);
-      }
-    } while (res > 0);
-
-    sceIoDclose(dfd);
-
-    if (folders)
-      (*folders)++;
-  } else {
-    if (handler && handler(path))
-      return 1;
-
-    if (size) {
-      SceIoStat stat;
-      memset(&stat, 0, sizeof(SceIoStat));
-
-      int res = sceIoGetstat(path, &stat);
-      if (res < 0)
-        return res;
-
-      (*size) += stat.st_size;
-    }
-
-    if (files)
-      (*files)++;
+static int dotEntry(const char *name) {
+  return !strcmp(name,".") || !strcmp(name,"..");
+}
+static int childPath(char *out, size_t capacity, const char *parent, const char *name) {
+  int n=snprintf(out,capacity,"%s%s%s",parent,hasEndSlash(parent)?"":"/",name);
+  return n>=0 && (size_t)n<capacity;
+}
+extern void fm_proto_log(const char *, int);
+static int fileError(const char *stage,const char *path,int result) {
+  char label[1152];snprintf(label,sizeof(label),"%s %s",stage,path?path:"(null)");
+  fm_proto_log(label,result);return result;
+}
+static int pathStat(const char *path,SceIoStat *st) {
+  if(!path || !*path || strlen(path)>=MAX_PATH_LENGTH)return (int)0x80010016;
+  memset(st,0,sizeof(*st));return sceIoGetstat(path,st);
+}
+static int pathInfoKnown(const char *path, uint64_t *size, uint32_t *folders,
+                uint32_t *files, int (*handler)(const char *path),const SceIoStat *known) {
+  if(handler && handler(path))return 1;
+  SceIoStat st;int result=0;if(known)st=*known;else result=pathStat(path,&st);
+  if(result<0)return fileError("scan-stat",path,result);
+  if(!SCE_S_ISDIR(st.st_mode)){
+    if(size)*size+=st.st_size;if(files)++*files;return 1;
   }
-
+  SceUID fd=sceIoDopen(path);if(fd<0)return fileError("scan-open",path,fd);
+  SceIoDirent dir;
+  for(;;){
+    memset(&dir,0,sizeof(dir));result=sceIoDread(fd,&dir);if(result<=0)break;
+    if(dotEntry(dir.d_name))continue;
+    char child[MAX_PATH_LENGTH];
+    if(!childPath(child,sizeof(child),path,dir.d_name)){result=(int)0x80010024;break;}
+    result=pathInfoKnown(child,size,folders,files,handler,dir.d_stat.st_mode?&dir.d_stat:NULL);if(result<=0)break;
+  }
+  int closed=sceIoDclose(fd);if(result<0)return fileError("scan-read",path,result);
+  if(closed<0)return fileError("scan-close",path,closed);
+  if(folders)++*folders;return 1;
+}
+int getPathInfo(const char *path,uint64_t *size,uint32_t *folders,uint32_t *files,int (*handler)(const char *path)) {
+  return pathInfoKnown(path,size,folders,files,handler,NULL);
+}
+static int removedProgress(FileProcessParam *param) {
+  if(param){if(param->value)++*param->value;
+    if(param->SetProgress)param->SetProgress(param->value?*param->value:0,param->max);
+    if(param->cancelHandler&&param->cancelHandler())return 0;}
   return 1;
 }
+static unsigned s_deleteToken;
+static char s_deleteRecovery[4096];
+void resetDeleteRecoveryPath(void){s_deleteRecovery[0]=0;}
+const char *getDeleteRecoveryPath(void){return s_deleteRecovery;}
 
-int removePath(const char *path, FileProcessParam *param) {
-  SceUID dfd = sceIoDopen(path);
-  if (dfd >= 0) {
-    int res = 0;
-
-    do {
-      SceIoDirent dir;
-      memset(&dir, 0, sizeof(SceIoDirent));
-
-      res = sceIoDread(dfd, &dir);
-      if (res > 0) {
-        char *new_path = malloc(strlen(path) + strlen(dir.d_name) + 2);
-        snprintf(new_path, MAX_PATH_LENGTH, "%s%s%s", path, hasEndSlash(path) ? "" : "/", dir.d_name);
-
-        if (SCE_S_ISDIR(dir.d_stat.st_mode)) {
-          int ret = removePath(new_path, param);
-          if (ret <= 0) {
-            free(new_path);
-            sceIoDclose(dfd);
-            return ret;
-          }
-        } else {
-          int ret = sceIoRemove(new_path);
-          if (ret < 0) {
-            free(new_path);
-            sceIoDclose(dfd);
-            return ret;
-          }
-
-          if (param) {
-            if (param->value)
-              (*param->value)++;
-
-            if (param->SetProgress)
-              param->SetProgress(param->value ? *param->value : 0, param->max);
-
-            if (param->cancelHandler && param->cancelHandler()) {
-              free(new_path);
-              sceIoDclose(dfd);
-              return 0;
-            }
-          }
-        }
-
-        free(new_path);
-      }
-    } while (res > 0);
-
-    sceIoDclose(dfd);
-
-    int ret = sceIoRmdir(path);
-    if (ret < 0)
-      return ret;
-
-    if (param) {
-      if (param->value)
-        (*param->value)++;
-
-      if (param->SetProgress)
-        param->SetProgress(param->value ? *param->value : 0, param->max);
-
-      if (param->cancelHandler && param->cancelHandler()) {
-        return 0;
+static int deletePathDepth(const char *path){
+  const char *colon=strchr(path,':');if(!colon||colon==path||colon-path>31)return 0;
+  for(const char*p=path;p<colon;++p)if(!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='_'))return 0;
+  int depth=0,inPart=0;
+  for(const char*p=colon+1;*p;++p){if(*p=='/')inPart=0;else if(!inPart){++depth;inPart=1;}}
+  return depth;
+}
+static int removeKnown(const char*,FileProcessParam*,const SceIoStat*);
+static int removeShortDirectory(const char *path,FileProcessParam *param,const SceIoStat *known){
+  const char*colon=strchr(path,':');char stage[80];int result=-1;
+  for(unsigned attempt=0;attempt<128;++attempt){
+    unsigned token=__atomic_add_fetch(&s_deleteToken,1,__ATOMIC_RELAXED);
+    snprintf(stage,sizeof(stage),"%.*sfm-del-%08x",(int)(colon-path+1),path,token);
+    SceIoStat occupied={0};result=sceIoGetstat(stage,&occupied);
+    if(result>=0)continue;
+    if((uint32_t)result!=0x80010002u)return fileError("delete-stage-stat",stage,result);
+    result=sceIoRename(path,stage);
+    if((uint32_t)result==SCE_ERROR_ERRNO_EEXIST)continue;
+    if(result<0)return fileError("delete-stage-rename",path,result);
+    result=removeKnown(stage,param,known);
+    if(result<=0){
+      SceIoStat remaining={0};
+      if((uint32_t)sceIoGetstat(stage,&remaining)==0x80010002u)return result;
+      // Always restore surviving contents, even after the user cancels.
+      int restore=sceIoRename(stage,path);
+      if(restore<0){
+        size_t used=strlen(s_deleteRecovery);
+        snprintf(s_deleteRecovery+used,sizeof(s_deleteRecovery)-used,"%s%s",used?"\n":"",stage);
+        fileError("delete-recovery",stage,restore);
+        return restore;
       }
     }
-  } else {
-    int ret = sceIoRemove(path);
-    if (ret < 0)
-      return ret;
-
-    if (param) {
-      if (param->value)
-        (*param->value)++;
-
-      if (param->SetProgress)
-        param->SetProgress(param->value ? *param->value : 0, param->max);
-
-      if (param->cancelHandler && param->cancelHandler()) {
-        return 0;
-      }
-    }
+    return result;
   }
+  return fileError("delete-stage-collision",path,(int)SCE_ERROR_ERRNO_EEXIST);
+}
+static int removeKnown(const char *path,FileProcessParam *param,const SceIoStat *known) {
+  if(param&&param->cancelHandler&&param->cancelHandler())return 0;
+  SceIoStat st;int result=0;if(known)st=*known;else result=pathStat(path,&st);
+  if(result<0)return fileError("delete-stat",path,result);
+  if(SCE_S_ISDIR(st.st_mode)){
+    // Native-profile I/O rejects sufficiently deep file paths. Shorten a
+    // subtree before reaching that boundary; recursion repeats this as needed.
+    if(deletePathDepth(path)>=4)return removeShortDirectory(path,param,&st);
+    SceUID fd=sceIoDopen(path);if(fd<0)return fileError("delete-open",path,fd);
+    SceIoDirent dir;
+    for(;;){
+      memset(&dir,0,sizeof(dir));result=sceIoDread(fd,&dir);if(result<=0)break;
+      if(dotEntry(dir.d_name))continue;
+      char child[MAX_PATH_LENGTH];
+      if(!childPath(child,sizeof(child),path,dir.d_name)){result=(int)0x80010024;break;}
+      result=removeKnown(child,param,dir.d_stat.st_mode?&dir.d_stat:NULL);if(result<=0){sceIoDclose(fd);return result;}
+    }
+    int closed=sceIoDclose(fd);
+    if(result<0)return fileError("delete-read",path,result);
+    if(closed<0)return fileError("delete-close",path,closed);
+    result=sceIoRmdir(path);
+  }else result=sceIoRemove(path);
+  if(result<0)fileError(SCE_S_ISDIR(st.st_mode)?"delete-directory":"delete-file",path,result);
+  return result<0?result:removedProgress(param);
+}
 
-  return 1;
+int removePath(const char *path,FileProcessParam *param) {
+  return removeKnown(path,param,NULL);
 }
 
 int copyFile(const char *src_path, const char *dst_path, FileProcessParam *param) {
@@ -209,6 +175,13 @@ int copyFile(const char *src_path, const char *dst_path, FileProcessParam *param
 
   void *buf = memalign(4096, TRANSFER_SIZE);
 
+  if (!buf) {
+    sceIoClose(fddst);
+    sceIoClose(fdsrc);
+    sceIoRemove(dst_path);
+    return (int)0x8001000c;
+  }
+
   while (1) {
     int read = sceIoRead(fdsrc, buf, TRANSFER_SIZE);
 
@@ -226,17 +199,16 @@ int copyFile(const char *src_path, const char *dst_path, FileProcessParam *param
     if (read == 0)
       break;
 
-    int written = sceIoWrite(fddst, buf, read);
-
-    if (written < 0) {
-      free(buf);
-
-      sceIoClose(fddst);
-      sceIoClose(fdsrc);
-
-      sceIoRemove(dst_path);
-
-      return written;
+    for (int offset = 0; offset < read;) {
+      int written = sceIoWrite(fddst, (char *)buf + offset, read - offset);
+      if (written <= 0) {
+        free(buf);
+        sceIoClose(fddst);
+        sceIoClose(fdsrc);
+        sceIoRemove(dst_path);
+        return written < 0 ? written : (int)0x80010005;
+      }
+      offset += written;
     }
 
     if (param) {
@@ -267,9 +239,12 @@ int copyFile(const char *src_path, const char *dst_path, FileProcessParam *param
   sceIoGetstatByFd(fdsrc, &stat);
   sceIoChstatByFd(fddst, &stat, 0x3B);
 
-  sceIoClose(fddst);
-  sceIoClose(fdsrc);
-
+  int dstClosed = sceIoClose(fddst);
+  int srcClosed = sceIoClose(fdsrc);
+  if (dstClosed < 0 || srcClosed < 0) {
+    sceIoRemove(dst_path);
+    return dstClosed < 0 ? dstClosed : srcClosed;
+  }
   return 1;
 }
 

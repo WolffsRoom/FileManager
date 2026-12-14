@@ -16,7 +16,7 @@ $fixture=$fixture.Replace('/* TYPES */',$types).Replace('/* PROTOCOL */',$protoc
 $fixture=$fixture.Replace('/* EXPORT */',$module.Substring($exportStart,$exportEnd-$exportStart))
 [IO.File]::WriteAllText((Join-Path $out 'check.cpp'),$fixture)
 $vcvars='C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
-$script="@echo off`r`ncall `"$vcvars`" >nul`r`nif errorlevel 1 exit /b 1`r`ncd /d `"$out`"`r`ncl /nologo /EHsc /std:c++14 /W4 check.cpp /Fe:check.exe`r`nif errorlevel 1 exit /b 1`r`ncheck.exe`r`n"
+$script="@echo off`r`ncall `"$vcvars`" >nul`r`nif errorlevel 1 exit /b 1`r`ncd /d `"$out`"`r`ncl /nologo /EHsc /std:c++14 /W4 /I../../src check.cpp ../../src/core/source_proof.c ../../legacy/sha1.c /Fe:check.exe`r`nif errorlevel 1 exit /b 1`r`ncheck.exe`r`n"
 [IO.File]::WriteAllText((Join-Path $out 'run.cmd'),$script)
 & (Join-Path $out 'run.cmd')
 if($LASTEXITCODE){throw 'Native queue host tests failed'}

@@ -9,8 +9,14 @@
 
 #include "common.h"
 #include "settings.h"
+#include "display_input.h"
 #include "music_menu.h"
 #include "core/music.h"
+#include "core/audio_tags.h"
+#include "core/music_order.h"
+#include "core/vinyl_gesture.h"
+#include <psp2/touch.h>
+#include "budgeted_image.h"
 #include "dialog.h"
 #include "option_menu.h"
 
@@ -18,6 +24,7 @@ using namespace paf;
 
 namespace {
 	MusicMenu *s_minimizedPlayer = NULL;
+	const uint32_t k_musicOrders[]={msg_music_order_none,msg_music_order_one,msg_music_order_all,msg_music_order_shuffle};
 
 	void UpdateTask(void *userdata)
 	{
@@ -81,9 +88,10 @@ MusicMenu::MusicMenu(ui::Widget *parentRoot, const paf::vector<paf::string> &pat
 	SetText(m_root->FindChild(text_top), Utf8(msg_music_title).c_str());
 
 	m_cover = m_root->FindChild(plane_cover_page_music);
+	m_vinylHolder=m_root->FindChild(plane_vinyl_holder);
 	m_coverShadow = m_root->FindChild(plane_cover_shadow_page_music);
 	m_geniusLayer = m_root->FindChild(plane_genius_page_music);
-	m_geniusLayer->Hide(common::transition::Type_Reset);
+	SetGeniusVisible(false);
 	// The old common glow texture produced a white frame around album covers.
 	// Keep the artwork clean, like the native Music application.
 	m_coverShadow->Hide(common::transition::Type_Reset);
@@ -115,7 +123,17 @@ MusicMenu::MusicMenu(ui::Widget *parentRoot, const paf::vector<paf::string> &pat
 		plane_wave_24_page_music, plane_wave_25_page_music, plane_wave_26_page_music, plane_wave_27_page_music,
 		plane_wave_28_page_music, plane_wave_29_page_music, plane_wave_30_page_music, plane_wave_31_page_music,
 		plane_wave_32_page_music, plane_wave_33_page_music, plane_wave_34_page_music, plane_wave_35_page_music,
-		plane_wave_36_page_music, plane_wave_37_page_music, plane_wave_38_page_music, plane_wave_39_page_music
+		plane_wave_36_page_music, plane_wave_37_page_music, plane_wave_38_page_music, plane_wave_39_page_music,
+		plane_wave_40_page_music, plane_wave_41_page_music, plane_wave_42_page_music, plane_wave_43_page_music,
+		plane_wave_44_page_music, plane_wave_45_page_music, plane_wave_46_page_music, plane_wave_47_page_music,
+		plane_wave_48_page_music, plane_wave_49_page_music, plane_wave_50_page_music, plane_wave_51_page_music,
+		plane_wave_52_page_music, plane_wave_53_page_music, plane_wave_54_page_music, plane_wave_55_page_music,
+		plane_wave_56_page_music, plane_wave_57_page_music, plane_wave_58_page_music, plane_wave_59_page_music,
+		plane_wave_60_page_music, plane_wave_61_page_music, plane_wave_62_page_music, plane_wave_63_page_music,
+		plane_wave_64_page_music, plane_wave_65_page_music, plane_wave_66_page_music, plane_wave_67_page_music,
+		plane_wave_68_page_music, plane_wave_69_page_music, plane_wave_70_page_music, plane_wave_71_page_music,
+		plane_wave_72_page_music, plane_wave_73_page_music, plane_wave_74_page_music, plane_wave_75_page_music,
+		plane_wave_76_page_music, plane_wave_77_page_music, plane_wave_78_page_music, plane_wave_79_page_music
 	};
 	for (int32_t i = 0; i < WaveBars; ++i)
 	{
@@ -146,8 +164,11 @@ MusicMenu::MusicMenu(ui::Widget *parentRoot, const paf::vector<paf::string> &pat
 	m_root->AddEventCallback(OptionMenu::OptionMenuEvent,
 	[](int32_t, ui::Handler *, ui::Event *e, void *userdata)
 	{
-		if (e->GetValue(0) == OptionMenu::OptionMenuEvent_Button && e->GetValue(2) == MusicMenu::OptionTag)
-			reinterpret_cast<MusicMenu *>(userdata)->OnOption(e->GetValue(1));
+		if(e->GetValue(2)!=MusicMenu::OptionTag)return;
+		MusicMenu *menu=static_cast<MusicMenu *>(userdata);
+		menu->m_optionsOpen=false;
+		menu->m_simpleIdle=sceKernelGetProcessTimeWide();
+		if (e->GetValue(0) == OptionMenu::OptionMenuEvent_Button)menu->OnOption(e->GetValue(1));
 	}, this);
 
 	AddKey(m_root->FindChild(button_back_page_music), inputdevice::pad::Data::PAD_ESCAPE,
@@ -185,6 +206,7 @@ MusicMenu::MusicMenu(ui::Widget *parentRoot, const paf::vector<paf::string> &pat
 		reinterpret_cast<MusicMenu *>(userdata)->Seek(10);
 	}, this);
 	Play(index);
+	m_restorePending=true;StartGenie(true);
 	common::MainThreadCallList::Register(UpdateTask, this);
 }
 
@@ -215,7 +237,9 @@ void MusicMenu::Close()
 void MusicMenu::ShowCover(const char *path, int32_t type, int32_t offset, int32_t length)
 {
 	intrusive_ptr<graph::Surface> tex;
-	if ((type == 1 || type == 2) && length > 0 && length < 4 * 1024 * 1024)
+	void *front=NULL;uint32_t frontSize=0;
+	if(fm_audio_cover_read(path,&front,&frontSize)==FM_TAG_OK){tex=fmgraph::LoadImageBuffer(front,frontSize,4ull*1024*1024);free(front);}
+	if (!tex.get() && (type == 1 || type == 2) && length > 0 && length < 4 * 1024 * 1024)
 	{
 		SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
 		if (fd >= 0)
@@ -230,7 +254,7 @@ void MusicMenu::ShowCover(const char *path, int32_t type, int32_t offset, int32_
 					common::SharedPtr<MemFile> file = MemFile::Open(buf, length, &res);
 					if (res == SCE_PAF_OK)
 					{
-						tex = graph::Surface::Load(gutil::GetDefaultSurfacePool(), (common::SharedPtr<File> &)file);
+						tex = fmgraph::LoadImageBuffer(buf,length,4ull*1024*1024);
 					}
 				}
 				free(buf);
@@ -247,10 +271,17 @@ void MusicMenu::ShowCover(const char *path, int32_t type, int32_t offset, int32_
 	m_cover->SetSize(m_hasCover ? 374.0f : 176.0f, m_hasCover ? 370.0f : 176.0f, 0.0f);
 	m_cover->SetTexture(tex, 0, 0);
 	m_coverSurface = tex;
+	DestroyVinyl(true);
+	m_vinylReveal=0;m_vinylEnabled=false;RestartVinyl();
 }
 
 void MusicMenu::StartGenie(bool expanding)
 {
+	if(!expanding)m_genieVinyl=m_vinylEnabled&&m_vinylReveal>0.5f&&m_vinylSurface.get();
+	SetVinylVisible(false);m_vinylTick=0;m_vinylTouch=false;musicScratch(0);
+	m_cover->SetTexture(m_genieVinyl?m_vinylSurface:m_coverSurface,0,0);
+	m_cover->SetSize(m_genieVinyl?355.3f:(m_hasCover?374.0f:176.0f),m_genieVinyl?355.3f:(m_hasCover?370.0f:176.0f),0);
+	m_cover->SetPos(-260.0f,6.0f,0);
 	m_musicAnimation = settings::Get().musicAnimation;
 	m_cover->Show(common::transition::Type_Reset);
 	m_coverShadow->Hide(common::transition::Type_Reset);
@@ -260,7 +291,7 @@ void MusicMenu::StartGenie(bool expanding)
 		if (PrepareGenius())
 		{
 			m_cover->Hide(common::transition::Type_Reset);
-			m_geniusLayer->Show(common::transition::Type_Reset);
+			SetGeniusVisible(true);
 		}
 		else m_musicAnimation = settings::Music_Normal;
 	}
@@ -282,7 +313,7 @@ bool MusicMenu::PrepareGenius()
 			m_geniusBands[i] = m_geniusLayer->GetChild(children);
 		}
 		ui::Widget *band = m_geniusBands[i];
-		band->SetTexture(m_coverSurface, 0, 0);
+		band->SetTexture(m_genieVinyl?m_vinylSurface:m_coverSurface, 0, 0);
 		graph::PlaneObj *plane = static_cast<graph::PlaneObj *>(band->GetDrawObj(ui::Plane::OBJ_PLANE));
 		if (!plane) return false;
 		plane->SetScaleMode(graph::PlaneObj::SCALE_SIZE, graph::PlaneObj::SCALE_SIZE);
@@ -293,10 +324,10 @@ bool MusicMenu::PrepareGenius()
 
 void MusicMenu::AnimateGeniusBands(float collapse)
 {
-	float width = m_hasCover ? 374.0f : 176.0f;
-	float height = m_hasCover ? 370.0f : 176.0f;
-	float miniWidth = m_hasCover ? 48.0f : 40.0f, miniHeight = miniWidth;
-	const float aspect = (float)m_coverSurface->GetWidth() / m_coverSurface->GetHeight();
+	float width = m_genieVinyl?355.3f:(m_hasCover?374.0f:176.0f);
+	float height = m_genieVinyl?355.3f:(m_hasCover ? 370.0f : 176.0f);
+	float miniWidth = (m_hasCover||m_genieVinyl) ? 48.0f : 40.0f, miniHeight = miniWidth;
+	const float aspect = m_genieVinyl?1.0f:(float)m_coverSurface->GetWidth() / m_coverSurface->GetHeight();
 	if (aspect > width / height) height = width / aspect;
 	else width = height * aspect;
 	if (aspect > 1.0f) miniHeight /= aspect;
@@ -321,8 +352,8 @@ void MusicMenu::AnimateGenie(float progress, bool expanding)
 	const float eased = progress * progress * (3.0f - 2.0f * progress);
 	const float collapse = expanding ? 1.0f - eased : eased;
 	const float bend = 38.0f * collapse * (1.0f - collapse);
-	const float fullSize = m_hasCover ? 374.0f : 176.0f;
-	const float miniScale = (m_hasCover ? 48.0f : 40.0f) / fullSize;
+	const float fullSize = m_genieVinyl?355.3f:(m_hasCover?374.0f:176.0f);
+	const float miniScale = ((m_hasCover||m_genieVinyl) ? 48.0f : 40.0f) / fullSize;
 	const float scale = 1.0f + (miniScale - 1.0f) * collapse;
 	if (m_musicAnimation == settings::Music_Genius)
 		AnimateGeniusBands(collapse);
@@ -345,7 +376,9 @@ void MusicMenu::AnimateGenie(float progress, bool expanding)
 
 void MusicMenu::Play(int32_t index)
 {
+	m_simpleIdle=sceKernelGetProcessTimeWide();
 	m_index = index;
+	m_trackPass=0;m_seekDue=0;musicScratch(0);
 	const char *path = m_paths.at(index).c_str();
 	MusicInfo info;
 	const char *slash = strrchr(path, '/');
@@ -384,7 +417,8 @@ void MusicMenu::Play(int32_t index)
 void MusicMenu::Step(int32_t delta)
 {
 	int32_t n = m_paths.size();
-	Play((m_index + n + delta) % n);
+	const int next=delta>0?fm_music_next_index(settings::Get().musicOrder,m_index,n,0,(uint32_t)sceKernelGetSystemTimeWide()):(m_index+n-1)%n;
+	if(next>=0)Play(next);
 }
 
 void MusicMenu::Seek(int32_t seconds)
@@ -394,7 +428,9 @@ void MusicMenu::Seek(int32_t seconds)
 		return;
 	}
 	double now = musicPercent() / 100.0 * (double)m_seconds;
-	musicSeek(now + seconds);
+	m_pendingSeek=now+seconds;if(m_pendingSeek<0)m_pendingSeek=0;if(m_pendingSeek>m_seconds)m_pendingSeek=m_seconds;
+	m_seekDue=sceKernelGetProcessTimeWide()+180000;musicScratch(seconds<0?-3.0f:3.0f);
+	UpdateSeekPreview(m_pendingSeek/m_seconds);
 }
 
 void MusicMenu::TogglePause()
@@ -449,6 +485,10 @@ void MusicMenu::EnableScreenOff()
 {
 	if (m_screenOff || m_minimizePending || m_restorePending) return;
 	m_screenOff = true;
+    SetGeniusVisible(false);
+    m_coverShadow->Hide(common::transition::Type_Reset);
+	if(!m_vinylEnabled)SetVinylVisible(false);
+	m_simpleWakeArmed = false;
 	m_simpleFrom = m_simpleAmount;
 	m_simpleStarted = sceKernelGetProcessTimeWide();
 	m_screenTapCount = 0;
@@ -462,17 +502,19 @@ void MusicMenu::EnableScreenOff()
 
 void MusicMenu::OnScreenTap()
 {
-	if (!m_screenOff) return;
-	const uint64_t now = sceKernelGetProcessTimeWide();
-	if (!m_screenTapTick || now - m_screenTapTick > 1200000ULL) m_screenTapCount = 0;
-	m_screenTapTick = now;
-	if (++m_screenTapCount >= 2) DisableScreenOff();
+	if (m_screenOff && m_simpleWakeArmed) DisableScreenOff();
 }
 
 void MusicMenu::DisableScreenOff()
 {
 	if (!m_screenOff) return;
 	m_screenOff = false;
+    m_cover->SetTexture(m_coverSurface,0,0);
+    if(m_vinylLabel)m_vinylLabel->SetTexture(m_coverSurface,0,0);
+    if(m_vinyl)if(auto*disc=m_vinyl->FindChild(plane_vinyl_disc))disc->SetTexture(g_appPlugin->GetTexture(tex_music_vinyl),0,0);
+    m_cover->Show(common::transition::Type_Reset);
+	m_autoSimple = false;
+	m_simpleIdle=sceKernelGetProcessTimeWide();
 	m_simpleFrom = m_simpleAmount;
 	m_simpleStarted = sceKernelGetProcessTimeWide();
 	m_screenOffButton->SetActivate(false);
@@ -483,14 +525,20 @@ void MusicMenu::DisableScreenOff()
 void MusicMenu::ApplySimpleLayout(float amount)
 {
 	m_simpleAmount = amount;
+    if(amount>=1.0f && m_screenOff){
+        SetVinylVisible(false);
+        m_cover->Hide(common::transition::Type_Reset);
+        SetGeniusVisible(false);
+    }
 	m_screenOffButton->SetColor(1.0f, 1.0f, 1.0f, amount);
 	m_cover->SetColor(1.0f, 1.0f, 1.0f, 1.0f - amount);
 	m_album->SetColor(1.0f, 1.0f, 1.0f, 1.0f - amount);
 	m_root->FindChild(text_top)->SetColor(1.0f, 1.0f, 1.0f, 1.0f - amount);
 	m_controls->SetPos(-210.0f * amount, 15.0f * amount, 0.0f);
 	m_transport->SetPos(0.0f, -35.0f * amount, 0.0f);
-	m_waveform->SetSize(480.0f, 44.0f + 40.0f * amount, 0.0f);
+	m_waveform->SetSize(480.0f, 40.0f + 68.0f * amount, 0.0f);
 	m_waveform->SetScale(1.0f + 0.22f * amount, 1.0f, 1.0f);
+	m_waveform->SetPos(440.0f,-20.0f+18.0f*amount,0);
 	if (!m_screenOff && amount <= 0.0f)
 	{
 		m_screenOffButton->Hide(common::transition::Type_Reset);
@@ -510,6 +558,24 @@ void MusicMenu::UpdateSimpleLayout()
 	if (t == 1.0f) m_simpleStarted = 0;
 }
 
+void MusicMenu::UpdateAutoSimple()
+{
+	const uint64_t now=sceKernelGetProcessTimeWide();
+	if(m_minimized || m_minimizePending || m_restorePending){m_simpleIdle=now;return;}
+	const bool input=DisplayWakeInput();
+	const bool enabled=settings::Get().autoDimScreen!=0;
+	if(m_screenOff){
+		// Opening Simple from a held touch/button must not immediately close it.
+		if(!input)m_simpleWakeArmed=true;
+		if((input&&m_simpleWakeArmed)||(m_autoSimple&&!enabled))DisableScreenOff();
+		return;
+	}
+	const bool playing=m_playing && musicIsPlaying() && !musicIsPaused() && !m_optionsOpen && !dialog::IsActive();
+	if(fm_display_idle_due(enabled,playing,input,now,&m_simpleIdle)){
+		EnableScreenOff();m_autoSimple=true;m_simpleWakeArmed=true;
+	}
+}
+
 void MusicMenu::ListenInBackground()
 {
 	if (m_closing || m_minimized || m_minimizePending) return;
@@ -525,8 +591,9 @@ void MusicMenu::ListenInBackground()
 
 void MusicMenu::OnOptions()
 {
+	if(m_screenOff){DisableScreenOff();return;}
 	paf::vector<OptionMenu::Button> buttons;
-	OptionMenu::Button exportSong, minimize, waveform, screenOff;
+	OptionMenu::Button exportSong, minimize, waveform, screenOff, order,vinyl;
 	exportSong.label = g_appPlugin->GetString(msg_music_export);
 	minimize.label = g_appPlugin->GetString(msg_music_background);
 	waveform.label = g_appPlugin->GetString(msg_music_waveform);
@@ -535,14 +602,19 @@ void MusicMenu::OnOptions()
 	buttons.push_back(minimize);
 	buttons.push_back(waveform);
 	buttons.push_back(screenOff);
-	OptionMenu::Create(g_appPlugin, m_root, &buttons, 0xd098335eu, OptionTag);
+	order.label=g_appPlugin->GetString(k_musicOrders[settings::Get().musicOrder]);
+	buttons.push_back(order);
+	vinyl.label=g_appPlugin->GetString(settings::Get().musicView?msg_music_view_normal:msg_music_vinyl);buttons.push_back(vinyl);
+	m_optionsOpen=OptionMenu::Create(g_appPlugin, m_root, &buttons, 0xd098335eu, OptionTag)!=NULL;
 }
 
 void MusicMenu::OnOption(int32_t index)
 {
-	if (index == 0) ExportToMusic();
+	if(index==5){settings::Get().musicView=!settings::Get().musicView;settings::Save();RestartVinyl();}
+	else if (index == 0) ExportToMusic();
 	else if (index == 1) ListenInBackground();
 	else if (index == 2) ToggleWaveform();
+	else if(index==4){settings::Get().musicOrder=(settings::Get().musicOrder+1)%FM_MUSIC_ORDER_COUNT;m_trackPass=0;settings::Save();}
 	else if (index == 3)
 	{
 		if (m_screenOff) DisableScreenOff();
@@ -558,7 +630,8 @@ void MusicMenu::OnSeekChanged()
 	if (percent < 0.0f) percent = 0.0f;
 	if (percent > 1.0f) percent = 1.0f;
 	UpdateSeekPreview(percent);
-	musicSeek(percent * m_seconds);
+	m_pendingSeek=percent*m_seconds;m_seekDue=sceKernelGetProcessTimeWide()+120000;
+	musicScratch(m_pendingSeek<musicPercent()*m_seconds/100.0?-3.0f:3.0f);
 	m_seekChanging = false;
 }
 
@@ -569,12 +642,12 @@ bool MusicMenu::HasMinimized()
 
 intrusive_ptr<graph::Surface> MusicMenu::MinimizedCover()
 {
-	return s_minimizedPlayer ? s_minimizedPlayer->m_coverSurface : intrusive_ptr<graph::Surface>();
+	return s_minimizedPlayer ? (s_minimizedPlayer->m_genieVinyl?s_minimizedPlayer->m_vinylSurface:s_minimizedPlayer->m_coverSurface) : intrusive_ptr<graph::Surface>();
 }
 
 bool MusicMenu::MinimizedHasCover()
 {
-	return s_minimizedPlayer && s_minimizedPlayer->m_hasCover;
+	return s_minimizedPlayer && (s_minimizedPlayer->m_hasCover||s_minimizedPlayer->m_genieVinyl);
 }
 
 void MusicMenu::RestoreMinimized()
@@ -586,15 +659,27 @@ void MusicMenu::RestoreMinimized()
 	menu->m_minimizePending = false;
 	menu->m_restorePending = true;
 	menu->m_parentRoot->SetActivate(false);
+	menu->StartGenie(true);
 	menu->m_root->Show(common::transition::Type_Reset);
 	menu->m_root->SetActivate(true);
-	menu->StartGenie(true);
 }
 
 void MusicMenu::Update()
 {
+	FM_PROTO_GUARD;
+	if (!fm_proto_foreground()) return;
 	if (m_closing) return;
+	const unsigned epoch=fm_proto_epoch();
+	if(m_lifecycleEpoch!=epoch){
+		m_lifecycleEpoch=epoch;
+		m_simpleIdle=sceKernelGetProcessTimeWide();
+		m_vinylTick=0;m_vinylTouch=false;m_seekDue=0;musicScratch(0);
+		if(m_screenOff)DisableScreenOff();
+	}
+	if(m_seekDue&&sceKernelGetProcessTimeWide()>=m_seekDue){m_seekDue=0;musicScratch(0);musicSeek(m_pendingSeek);}
+	UpdateAutoSimple();
 	UpdateSimpleLayout();
+	UpdateVinyl();
 	float progress = 0.0f;
 	if (m_restorePending || m_minimizePending)
 	{
@@ -605,7 +690,12 @@ void MusicMenu::Update()
 	if (m_restorePending && progress >= 1.0f)
 	{
 		m_restorePending = false;
-		m_geniusLayer->Hide(common::transition::Type_Reset);
+        m_cover->SetTexture(m_coverSurface,0,0);
+        m_cover->SetSize(m_hasCover?374.0f:176.0f,m_hasCover?370.0f:176.0f,0);
+        if(m_genieVinyl){m_vinylReveal=1;m_vinylFrom=1;m_vinylRevealStart=0;}
+        else{m_vinylReveal=0;m_vinylFrom=0;m_vinylRevealStart=sceKernelGetProcessTimeWide()+350000;}
+
+		SetGeniusVisible(false);
 		m_cover->SetPos(-260.0f, 6.0f, 0.0f);
 		m_cover->SetScale(1.0f, 1.0f, 1.0f);
 		m_cover->SetColor(1.0f, 1.0f, 1.0f, 1.0f);
@@ -613,11 +703,12 @@ void MusicMenu::Update()
 		m_controls->Show(common::transition::Type_Reset);
 		m_coverShadow->Hide(common::transition::Type_Reset);
 		m_root->SetActivate(true);
+        UpdateVinyl(); // Swap the animated disc and live disc in this frame.
 	}
 	if (m_minimizePending && progress >= 1.0f)
 	{
 		m_minimizePending = false;
-		m_geniusLayer->Hide(common::transition::Type_Reset);
+		SetGeniusVisible(false);
 		m_minimized = true;
 		s_minimizedPlayer = this;
 		m_root->SetActivate(false);
@@ -625,17 +716,20 @@ void MusicMenu::Update()
 		m_parentRoot->SetActivate(true);
 	}
 	++m_frame;
-	if (m_waveformVisible && m_frame % 2 == 0) UpdateWaveform();
+	if (!m_minimized&&!m_minimizePending&&!m_restorePending&&m_waveformVisible&&m_frame%2==0)UpdateWaveform();
 	if (!m_playing || m_frame % 15 != 0)
 	{
 		return;
 	}
 	if (musicEnded())
 	{
-		// next song, and stop after the last one
-		if (m_index + 1 < (int32_t)m_paths.size())
+		if(m_vinylTouch||m_seekDue)return;
+        const int next=fm_music_ended_index(settings::Get().musicOrder,m_index,(int)m_paths.size(),&m_trackPass,(uint32_t)sceKernelGetSystemTimeWide());
+        const int pass=m_trackPass;
+		if (next>=0)
 		{
-			Play(m_index + 1);
+			Play(next);
+			m_trackPass=pass;
 		}
 		else
 		{
@@ -648,33 +742,31 @@ void MusicMenu::Update()
 	}
 	char now[16];
 	musicTime(now);
-	SetText(m_elapsed, now);
+	if(!m_vinylTouch&&!m_seekDue)SetText(m_elapsed, now);
 	float pct = musicPercent();
 	if (pct < 0.0f) pct = 0.0f;
 	if (pct > 100.0f) pct = 100.0f;
-	if (!m_seekChanging) m_seekSlider->SetValue(pct, false);
+	if (!m_seekChanging&&!m_seekDue&&!m_vinylTouch) m_seekSlider->SetValue(pct, false);
 }
 
 void MusicMenu::UpdateWaveform()
 {
 	float current[WaveBars];
 	const bool hasPcm = musicIsPlaying() && musicWaveform(current, WaveBars);
+	const float *accent=theme::Accent();
+	m_waveform->FindChild(plane_waveform_baseline_page_music)->SetColor(accent[0],accent[1],accent[2],0.2f);
 	for (int32_t i = 0; i < WaveBars; ++i)
 	{
-		// Blend neighbouring PCM windows and apply a square-root response. This
-		// produces the dense, fluid waveform used by Vita's Music UI instead of
-		// a row of sparse, twitching volume meters.
+		// Preserve separate PCM transients instead of flattening adjacent bars.
 		float sample = hasPcm ? current[i] : 0.0f;
-		if (hasPcm && i > 0) sample += current[i - 1] * 0.45f;
-		if (hasPcm && i + 1 < WaveBars) sample += current[i + 1] * 0.45f;
-		if (hasPcm) sample /= (i > 0 && i + 1 < WaveBars) ? 1.90f : 1.45f;
-		float target = sqrtf(sample) * 0.92f;
-		if (target < 0.025f) target = 0.025f;
+		float target = (sample-0.006f)*2.3f;
+		if (target < 0.0f) target = 0.0f;
 		if (target > 1.0f) target = 1.0f;
-		const float response = target > m_waveLevels[i] ? 0.52f : 0.16f;
+		const float response = target > m_waveLevels[i] ? 0.72f : 0.25f;
 		m_waveLevels[i] += (target - m_waveLevels[i]) * response;
-		m_waveBars[i]->SetSize(3.0f, 3.0f + m_waveLevels[i] * (34.0f + 42.0f * m_simpleAmount), 0.0f);
-		m_waveBars[i]->SetColor(1.0f, 1.0f, 1.0f, 0.55f + m_waveLevels[i] * 0.45f);
+		m_waveBars[i]->SetSize(2.0f, 2.0f + m_waveLevels[i] * (34.0f + 66.0f * m_simpleAmount), 0.0f);
+		float tone=0.58f+0.32f*m_waveLevels[i]+0.10f*(i%5)/4.0f;
+		m_waveBars[i]->SetColor(accent[0]*tone,accent[1]*tone,accent[2]*tone,0.75f+0.25f*m_waveLevels[i]);
 	}
 }
 
@@ -685,4 +777,80 @@ void MusicMenu::UpdateSeekPreview(float percent)
 	char text[16];
 	snprintf(text, sizeof(text), "%02ld:%02ld", target / 60, target % 60);
 	SetText(m_elapsed, text);
+}
+
+void MusicMenu::SetGeniusVisible(bool visible){
+    if(m_geniusLayer){if(visible)m_geniusLayer->Show(common::transition::Type_Reset);else m_geniusLayer->Hide(common::transition::Type_Reset);}
+    for(unsigned i=0;i<GeniusBands;++i)if(m_geniusBands[i]){if(visible)m_geniusBands[i]->Show(common::transition::Type_Reset);else m_geniusBands[i]->Hide(common::transition::Type_Reset);}
+}
+void MusicMenu::SetVinylVisible(bool visible){
+    if(!m_vinyl)return;
+    ui::Widget*parts[]={m_vinyl,m_vinylLabel,m_vinyl->FindChild(plane_vinyl_disc)};
+    for(auto*part:parts)if(part){if(visible)part->Show(common::transition::Type_Reset);else part->Hide(common::transition::Type_Reset);}
+}
+void MusicMenu::EnsureVinyl(){
+    if(m_vinyl||!m_vinylHolder)return;
+    Plugin::TemplateOpenParam p;int before=m_vinylHolder->GetChildrenNum();
+    g_appPlugin->TemplateOpen(m_vinylHolder,template_music_vinyl,p);
+    if(m_vinylHolder->GetChildrenNum()<=before)return;
+    m_vinyl=m_vinylHolder->GetChild(before);m_vinylLabel=m_vinyl->FindChild(plane_vinyl_label);
+    if(m_vinylLabel)m_vinylLabel->SetTexture(m_coverSurface,0,0);
+    SetVinylVisible(false);
+}
+void MusicMenu::DestroyVinyl(bool dropArtwork){
+    SetVinylVisible(false);
+    if(m_vinyl){m_vinyl->SetName(0x71646973);m_vinyl->SetActivate(false);m_vinyl->DestroyWidget();}
+    m_vinyl=NULL;m_vinylLabel=NULL;m_genieVinyl=false;if(dropArtwork)m_vinylSurface.clear();
+    SetGeniusVisible(false);
+    for(auto*band:m_geniusBands)if(band)band->SetTexture(intrusive_ptr<graph::Surface>());
+    m_vinylTap=1;m_vinylTapStart=0;
+}
+void MusicMenu::RestartVinyl(){
+    m_vinylFrom=m_vinylReveal;m_vinylEnabled=settings::Get().musicView!=0;
+    m_vinylRevealStart=sceKernelGetProcessTimeWide();m_vinylTick=0;m_vinylTouch=false;musicScratch(0);
+    if(m_vinylEnabled){EnsureVinyl();if(!m_vinylSurface.get())m_vinylSurface=fmgraph::VinylArtwork(m_paths.at(m_index).c_str());if(!m_vinylSurface.get())m_vinylSurface=g_appPlugin->GetTexture(tex_music_vinyl);}
+    else m_genieVinyl=false; // Keep the live disc behind the returning sleeve.
+}
+void MusicMenu::UpdateVinyl(){
+    if(m_vinylEnabled!=(settings::Get().musicView!=0))RestartVinyl();
+    if(m_minimized||m_minimizePending||m_restorePending){m_vinylTick=0;m_vinylTouch=false;musicScratch(0);return;}
+    uint64_t now=sceKernelGetProcessTimeWide();float dt=m_vinylTick?(now-m_vinylTick)/1000000.0f:0;
+    if(dt>0.1f)dt=0;m_vinylTick=now;
+    if(m_vinylRevealStart){
+        float t=now<=m_vinylRevealStart?0:(now-m_vinylRevealStart)/800000.0f;if(t>1)t=1;
+        float ease=t*t*(3-2*t);m_vinylReveal=m_vinylFrom+((m_vinylEnabled?1.0f:0.0f)-m_vinylFrom)*ease;
+        if(t==1)m_vinylRevealStart=0;
+    }
+    if(!m_vinylEnabled&&m_vinylReveal<=0&&!m_vinylRevealStart&&m_vinyl)DestroyVinyl();
+    // Sleeves and disc leave together in the screen saver, reversing on wake.
+    m_cover->SetPos(-260.0f-440.0f*m_vinylReveal-440.0f*m_simpleAmount,6,0);
+    m_cover->SetColor(1,1,1,(m_screenOff&&m_simpleAmount>=1.0f)?0.0f:1.0f);
+    if(m_vinylTapStart){float t=(now-m_vinylTapStart)/380000.0f;if(t>1)t=1;
+        float u=t-1;float ease=m_vinylTapTo>m_vinylTapFrom?1+2.70158f*u*u*u+1.70158f*u*u:t*t*(3-2*t);
+        m_vinylTap=m_vinylTapFrom+(m_vinylTapTo-m_vinylTapFrom)*ease;if(t==1)m_vinylTapStart=0;
+    }
+    if(m_vinyl&&(m_vinylEnabled||m_vinylRevealStart)&&m_vinylReveal>0&&m_simpleAmount<1.0f){
+        SetVinylVisible(true);
+        m_vinyl->SetPos(-260.0f-440.0f*m_simpleAmount,6,0);m_vinyl->SetScale(0.95f*m_vinylTap,0.95f*m_vinylTap,1);
+        m_vinyl->SetColor(1,1,1,1-m_simpleAmount);
+    }else SetVinylVisible(false);
+    if(!m_vinylTouch&&m_playing&&!musicIsPaused()&&m_vinylReveal>=1&&!m_screenOff)m_vinylAngle-=dt*1.2566371f; // 12 RPM
+    if(fabsf(m_vinylAngle)>6.2831853f)m_vinylAngle=fmodf(m_vinylAngle,6.2831853f);
+    if(m_vinyl)m_vinyl->SetRot(0,0,m_vinylAngle);
+    if(m_vinylReveal<1||m_optionsOpen||dialog::IsActive()||m_simpleAmount>0||m_screenOff){m_vinylTouch=false;if(!m_seekDue)musicScratch(0);return;}
+    SceTouchData touch={};if(sceTouchPeek(SCE_TOUCH_PORT_FRONT,&touch,1)<=0){m_vinylTouch=false;if(!m_seekDue)musicScratch(0);return;}
+    if(touch.reportNum==1){
+        const auto&r=touch.report[0];float x=r.x*0.5f-220.0f,y=r.y*0.5f-266.0f;float radius=x*x+y*y;
+        if(!m_vinylTouch){if(radius>177.65f*177.65f)return;m_vinylTouch=true;m_vinylTouchId=r.id;m_vinylPressedAt=now;m_vinylLastAngle=atan2f(y,x);m_vinylDrag=m_vinylTravel=0;m_scrubRate=0;m_vinylSeekStart=musicPercent()*0.01*m_seconds;m_scrubTick=now;}
+        else if(r.id==m_vinylTouchId){float angle=atan2f(y,x),delta=fm_vinyl_delta(angle,m_vinylLastAngle);m_vinylLastAngle=angle;
+            if(radius>18.0f*18.0f){m_vinylDrag+=delta;m_vinylTravel+=fabsf(delta);m_vinylAngle-=delta;
+                if(m_vinylTravel>0.15f){float rate=dt>0?delta*4.7746483f/dt:0;if(rate>4)rate=4;if(rate< -4)rate=-4;
+                    if(fabsf(delta)<0.0015f){m_scrubRate=0;musicScratchHold();}
+                    else{m_scrubRate+=(rate-m_scrubRate)*0.35f;musicScratch(m_scrubRate);}if(m_seconds>0)UpdateSeekPreview(fm_vinyl_seek(m_vinylSeekStart,m_vinylDrag,m_seconds)/m_seconds);}}
+        }else{m_vinylTouch=false;musicScratch(0);}
+    }else if(m_vinylTouch){
+        m_vinylTouch=false;musicScratch(0);if(touch.reportNum>1)return;
+        if(m_vinylTravel>0.15f){if(m_seconds>0&&m_playing)musicSeek(fm_vinyl_seek(m_vinylSeekStart,m_vinylDrag,m_seconds));}
+        else if(now-m_vinylPressedAt<600000){TogglePause();m_vinylTapFrom=m_vinylTap;m_vinylTapTo=musicIsPaused()?0.92f:1.0f;m_vinylTapStart=now;}
+    }
 }

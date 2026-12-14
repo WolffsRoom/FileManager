@@ -3,6 +3,7 @@
 
 #include <sdk_compat.h>
 #include <paf.h>
+#include "core/preview_animation.h"
 
 #include "core/fs.h"
 #include "core/download.h"
@@ -55,7 +56,11 @@ public:
 		Action_Connections,
 		Action_QuickBack,
 		Action_SortBack,
-		Action_ToolsBack
+		Action_ToolsBack,
+		Action_BrowseArchive,
+		Action_EditAudioTags,
+		Action_MergeCover,
+		Action_CancelClipboard, Action_ToggleGallery
 	};
 
 	enum PendingDialog
@@ -88,7 +93,7 @@ public:
 		{
 			// Match the initial File Manager on every page. Stop() resets a
 			// recycled cell before its next Popup1 so transforms never stack.
-			param.list_item->Show(paf::common::transition::Type_Popup1);
+			param.list_item->Show(m_parent->IsGalleryList(param.list_view)?paf::common::transition::Type_Reset:paf::common::transition::Type_Popup1);
 			m_parent->StartRowSelection(param);
 		}
 
@@ -123,6 +128,9 @@ public:
 		bool nativeBackPlane;
 		bool nativeGeometryDirty;
 		bool selectionSpace;
+		int32_t interfaceMode;
+		bool gallery;
+        int galleryOverride; // -1 follows settings; 0/1 only this open folder
 		uint32_t cellCount;
 		int32_t focused;
 		int32_t opened;             // row whose folder is open above this page
@@ -140,6 +148,8 @@ public:
 	/** Commit ListView changes on the real PAF UI frame; I/O is done by LoadJob. */
 	void CommitLoad(BrowserPage *page, fs::EntryList *fresh, int32_t result, bool refresh);
 	void CommitVpkIcon(uint64_t key, const void *png, uint32_t size);
+	bool ThumbnailVisible(BrowserPage *page,paf::ui::Widget *button) const;
+    void CommitThumbnail(uint64_t key, paf::intrusive_ptr<paf::graph::Surface> tex, bool cacheMissing = true);
 
 	/** Worker-thread side of a file operation. */
 	void RunOperation();
@@ -180,6 +190,7 @@ public:
 
 	/** The theme changed in the settings page. */
 	void ApplySettings();
+	void ChooseArchiveFormat(int32_t index);
 	static bool VolumeBusy(const char *path, void *userdata);
 	void UpdateBackground();
 	void UpdateAlphaIndex();
@@ -192,6 +203,10 @@ private:
 	bool PopPage();
 	void FreePage(BrowserPage *page);
 	void CreatePageList(BrowserPage *page);
+	int32_t VisibleRowHead(const BrowserPage *page) const;
+	float RowCenterY(const BrowserPage *page,int32_t index) const;
+	bool ResolveOptionOrigin(float *y);
+	void SetNativeContextTail(float x,bool visible);
 	void EnsurePageLayout(BrowserPage *page, bool rebuild = false);
 	void DestroyPageList(BrowserPage *page);
 	void RevealPage(BrowserPage *page, int direction);
@@ -200,6 +215,7 @@ private:
 	BrowserPage *Top() { return m_pages.back(); }
 	void UpdateChrome();
 	void OpenPreview(int32_t index);
+    bool ResolvePreviewOrigin(const paf::string &path,FmPreviewOrigin *origin);
 	void FillFileItem(paf::ui::Widget *button, fs::Entry *entry);
 	void FillRootItem(BrowserPage *page, paf::ui::Widget *button, fs::Entry *entry);
 	void ApplyRowHighlight(BrowserPage *page, int32_t index, paf::ui::Widget *button);
@@ -209,12 +225,24 @@ private:
 	void BeginRowTouch(paf::ui::Widget *button);
 	void PollRowTouch();
 	void PumpVpkIcons();
+	void ConfigureGallery(BrowserPage *page);
+    bool IsGalleryList(paf::ui::ListView *list) const;
+    paf::ui::Widget *CreateEntryWidget(paf::ui::listview::ItemFactory::CreateParam &param);
+    paf::ui::Widget *EntryButton(const BrowserPage *page,int index) const;
+    void FocusEntry(BrowserPage *page,int index,paf::ui::ListView::FocusAlignType align);
+    void GalleryRowFocus(paf::ui::Widget *host,bool decide);
+    void PaintGalleryCursor(BrowserPage *page);
+	void NavigateGallery(paf::ui::Widget *button,int delta);
+	paf::intrusive_ptr<paf::graph::Surface> Thumbnail(const paf::string &path,const fs::Entry &entry);
+	bool MergeSelection(paf::string *image,paf::vector<paf::string> *songs);
+	void TrimVpkIcons(uint64_t maximum);
 	void RepaintVisibleRows(BrowserPage *page, paf::ui::Widget *root);
 	paf::intrusive_ptr<paf::graph::Surface> Icon(uint32_t hash);
 	paf::intrusive_ptr<paf::graph::Surface> VpkIcon(const paf::string &path, const fs::Entry &entry);
 
 	void OnBack();
 	void OnForward();
+    void OnHorizontal(int delta);
 	enum OptionGroup { Options_Main, Options_Files, Options_Tools, Options_Connections };
 	void OpenOptionMenu(OptionGroup group);
 	void OpenSortMenu();
@@ -237,10 +265,14 @@ private:
 
 	void DoAction(Action action);
 	void SetClipboard(bool isMove);
+	void ClearSelectionModel();
 	void CollectSelection(paf::vector<paf::string> *out);
 	void StartOperation(int32_t type);
 	void QueueFinishOperation(int32_t result);
 	void StartBackgroundInstall();
+    int32_t QueueVpkBackground(const paf::string &path,const char *expectedTitle,const char *customTitle,bool selfUpdate,bool deferred=false,uint32_t *queuedToken=NULL);
+    unsigned m_queueSent=0;
+    bool m_queueSelfUpdate=false;
 	void FinishOperation(int32_t result);
 	void FinishUndo(int32_t result);
 	void HighlightOptionTarget(bool highlighted);
@@ -260,6 +292,7 @@ private:
 		Op_Sha1,
 		Op_InstallQueue,
 		Op_SelfUpdate
+		, Op_ThemeVpk, Op_MergeCover
 	};
 
 	enum UndoType
@@ -340,9 +373,15 @@ private:
 		paf::intrusive_ptr<paf::graph::Surface> tex;
 	};
 	CachedVpkIcon m_vpkIcons[32];
+	CachedVpkIcon m_thumbnails[32];
+    paf::intrusive_ptr<paf::graph::Surface> m_selectionMask;
+	uint64_t m_missingArt[16]={};
+	uint32_t m_thumbnailCount = 0;
+	paf::string m_mergeImage;
 	uint32_t m_vpkIconCount;
 	uint64_t m_vpkIconClock = 0;
 	uint32_t m_vpkIconPoll = 0;
+	uint64_t m_vpkIconRetryAt = 0;
 
 	paf::vector<BrowserPage *> m_pages;
 	uint64_t m_navigationStarted = 0;
@@ -355,23 +394,32 @@ private:
 	PendingDialog m_pending;
 	int32_t m_opType;
 	bool m_operationRunning;
+	uint64_t m_installDimStarted = 0;
+	bool m_installDimmed = false;
 	bool m_finishPending;
 	int32_t m_operationResult;
 	paf::vector<paf::string> m_opSources;
+	paf::vector<paf::string> m_deletePending;
+	paf::vector<paf::string> m_deleteCompleted;
 	paf::string m_opTargetDir;
 	paf::vector<paf::string> m_archiveMembers;
 	paf::string m_archivePassword;
+	int32_t m_archiveFormat = 0;
+	int32_t m_themeAsset = -1;
 	Action m_inputAction;
 	paf::string m_inputTarget;
 	paf::string m_pendingRenameName;
 	paf::string m_installedTitle;
 	paf::string m_installCustomTitle;
+	paf::string m_installConfirmedTitleId;
 	paf::string m_operationSummary;
 	uint32_t m_queueInstalled;
 	uint32_t m_queueFailed;
 	paf::string m_scratch;
 	paf::string m_focusAfterRefresh;
 	int32_t m_optionTarget;
+    uint64_t m_galleryNavAt=0;
+    int m_galleryNavDelta=0;
 	paf::string m_installFolderPath;
 	UndoType m_undoType;
 	paf::vector<paf::string> m_undoFrom;

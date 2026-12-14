@@ -151,7 +151,25 @@ def neutral():
     write_png("tex_bg_neutral.png", w, h, 6, raw)
 
 
+def context_pointer():
+    """UI-owned left-pointing alpha mask; its colour comes from the panel style."""
+    w, h = 28, 36
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        for x in range(w):
+            coverage = 0
+            for sy in range(SS):
+                for sx in range(SS):
+                    px, py = x + (sx + .5) / SS, y + (sy + .5) / SS
+                    if abs(py - h / 2) <= (h / 2) * px / w:
+                        coverage += 1
+            raw += bytes((255, 255, 255, round(255 * coverage / (SS * SS))))
+    write_png("tex_context_pointer.png", w, h, 6, raw)
+
+
 if __name__ == "__main__":
+    context_pointer()
     icon("tex_dev_card.png", card)
     icon("tex_dev_usb.png", usb)
     icon("tex_dev_internal.png", internal)

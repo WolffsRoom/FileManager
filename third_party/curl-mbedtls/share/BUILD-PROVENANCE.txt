@@ -1,0 +1,10 @@
+curl.version=8.21.0
+curl.sha256=aa1b66a70eace83dc624508745646c08ae561de512ab403adffb93ac87fc72e6
+curl.url=https://github.com/curl/curl/releases/download/curl-8_21_0/curl-8.21.0.tar.xz
+curl.tls_backend=Mbed TLS
+mbedtls.version=3.6.8
+mbedtls.sha256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
+mbedtls.url=https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
+mbedtls.vita_patch.sha256=0b55a4d72498abd2d2b549ed015a9a70680fce719dc0d147990dc0dbc9e54100
+vitasdk.packages.commit=3c2a993afd5f30cb820cb900e7bc7f4d2b45d308
+filemanager.mbedtls.headers=/tmp/vita-https-curl.eoacCL/install/include/mbedtls

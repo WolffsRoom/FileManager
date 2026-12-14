@@ -48,3 +48,7 @@ Release/Screenshots/*.zip
 !scripts/build/vpk/
 !scripts/build/vpk/**/
 !scripts/build/vpk/**/*.vpk
+
+# Required dependency rebuild scripts; not a generated build directory.
+!third_party/curl-mbedtls/build-tools/
+!third_party/curl-mbedtls/build-tools/*

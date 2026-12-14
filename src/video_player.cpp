@@ -14,6 +14,7 @@
 #include <string.h>
 #include <arm_neon.h>
 #include "video_player.h"
+#include "core/memory_budget.h"
 extern "C" int sceAvPlayerStreamCount(SceAvPlayerHandle handle);
 using namespace paf;
 VideoPlayer *VideoPlayer::s_active = NULL;
@@ -26,9 +27,10 @@ void *VideoPlayer::GpuAlloc(void *, uint32_t alignment, uint32_t size)
 {
 	if (alignment < 1024 * 1024) alignment = 1024 * 1024;
 	size = (size + alignment - 1) & ~(alignment - 1);
+	fm_proto_log("video-phy-request-bytes", size);
 	const SceUID block = sceKernelAllocMemBlock("FM::VideoDecode",
 		SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, size, NULL);
-	if (block < 0) return NULL;
+	if (block < 0) { fm_proto_log("video-phy-alloc-error", block); return NULL; }
 	void *base = NULL;
 	if (sceKernelGetMemBlockBase(block, &base) < 0 || !base)
 	{
@@ -54,7 +56,7 @@ bool VideoPlayer::OpenDecoder()
 	init.memoryReplacement.deallocate = Free;
 	init.memoryReplacement.allocateTexture = GpuAlloc;
 	init.memoryReplacement.deallocateTexture = GpuFree;
-	init.basePriority = 0xA0;
+	init.basePriority = FM_NATIVE_PROFILE ? 0x10000100 : 0xA0;
 	init.numOutputVideoFrameBuffers = 5;
 	init.autoStart = SCE_TRUE;
 	m_player = sceAvPlayerInit(&init);
@@ -75,7 +77,7 @@ bool VideoPlayer::OpenDecoder()
 	s_active = this;
 	return true;
 }
-bool VideoPlayer::Open(const char*p){Close();if(!p||!*p)return false;m_path=p;m_failed=false;m_started=false;sceIoMkdir("ux0:data/FileManager",0777);sceIoRemove("ux0:data/FileManager/video_diagnostic.txt");int moduleResult=sceSysmoduleIsLoaded(SCE_SYSMODULE_AVPLAYER);if(moduleResult!=SCE_SYSMODULE_LOADED)moduleResult=sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER);Log("System AvPlayer=0x%08X",moduleResult);if(moduleResult<0){m_failed=true;return false;}Log("Opening standard AvPlayer %s",p);if(!OpenDecoder()){m_failed=true;return false;}return true;}
+bool VideoPlayer::Open(const char*p){ FM_PROTO_GUARD;Close();if(!p||!*p)return false;m_path=p;m_failed=false;m_started=false;sceIoMkdir("ux0:data/FileManager",0777);sceIoRemove("ux0:data/FileManager/video_diagnostic.txt");int moduleResult=sceSysmoduleIsLoaded(SCE_SYSMODULE_AVPLAYER);if(moduleResult!=SCE_SYSMODULE_LOADED)moduleResult=sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER);Log("System AvPlayer=0x%08X",moduleResult);if(moduleResult<0){m_failed=true;return false;}Log("Opening standard AvPlayer %s",p);if(!OpenDecoder()){m_failed=true;return false;}return true;}
 void VideoPlayer::CloseDecoder()
 {
 	StopAudio();
@@ -93,7 +95,7 @@ void VideoPlayer::CloseDecoder()
 	m_player = 0;
 	m_started = false;
 }
-void VideoPlayer::Close(){CloseDecoder();m_path.clear();m_duration=0;m_paused=false;m_failed=false;if(s_active==this)s_active=NULL;}
+void VideoPlayer::Close(){ FM_PROTO_GUARD;m_protoHiddenAt=0;m_protoPaused=false;CloseDecoder();m_path.clear();m_duration=0;m_paused=false;m_failed=false;if(s_active==this)s_active=NULL;}
 namespace {
 	uint32_t ReadBE32(const uint8_t *p)
 	{
@@ -191,8 +193,8 @@ namespace {
 }
 
 void VideoPlayer::Update()
-{
-	if (!AvPlayerHandleValid(m_player)) return;
+{ FM_PROTO_GUARD;
+	if (!fm_proto_foreground() || !AvPlayerHandleValid(m_player)) return;
 	if (!m_started && sceAvPlayerIsActive(m_player))
 	{
 		m_started = true;
@@ -217,6 +219,11 @@ void VideoPlayer::Update()
 	}
 	if (!m_rgba || width != m_rgbaWidth || height != m_rgbaHeight)
 	{
+		uint64_t bytes=0;
+		if(!fm_memory_rgba_bytes(width,height,&bytes) || bytes>4ull*1024*1024 || !fm_memory_can_load(bytes+64*1024)){
+			Log("Video frame exceeds current memory budget: %ux%u",width,height);
+			m_failed=true;return;
+		}
 		m_frame.clear();
 		free(m_rgba);
 		m_rgba = static_cast<uint32_t *>(malloc(width * height * sizeof(uint32_t)));
@@ -276,9 +283,9 @@ void VideoPlayer::Update()
 	}
 	m_haveFrame = true;
 }
-void VideoPlayer::PauseResume(){if(!AvPlayerHandleValid(m_player))return;int r=m_paused?sceAvPlayerResume(m_player):sceAvPlayerPause(m_player);if(r>=0)m_paused=!m_paused;}
+void VideoPlayer::PauseResume(){ FM_PROTO_GUARD;if(!fm_proto_foreground()||!AvPlayerHandleValid(m_player))return;int r=m_paused?sceAvPlayerResume(m_player):sceAvPlayerPause(m_player);if(r>=0){m_paused=!m_paused;if(!m_paused&&m_started)StartAudio();}}
 int VideoPlayer::SetSpeed(int32_t percent)
-{
+{ FM_PROTO_GUARD;
 	if (!m_haveFrame || m_paused || !AvPlayerHandleValid(m_player) ||
 		!sceAvPlayerIsActive(m_player)) return -1;
 	if (percent != SCE_AVPLAYER_TRICK_SPEED_NORMAL && percent != 150 &&
@@ -288,18 +295,44 @@ int VideoPlayer::SetSpeed(int32_t percent)
 	if (result >= 0) m_speed = percent;
 	return result;
 }
-void VideoPlayer::Seek(int32_t d){int64_t t=(int64_t)CurrentTime()+d;if(t<0)t=0;if(m_duration&&(uint64_t)t>m_duration)t=m_duration>1000?m_duration-1000:0;SeekTo(t);}
+void VideoPlayer::Seek(int32_t d){ FM_PROTO_GUARD;int64_t t=(int64_t)CurrentTime()+d;if(t<0)t=0;if(m_duration&&(uint64_t)t>m_duration)t=m_duration>1000?m_duration-1000:0;SeekTo(t);}
 void VideoPlayer::SeekTo(uint64_t t)
-{
+{ FM_PROTO_GUARD;
 	if (m_duration && t >= m_duration) t = m_duration - 1;
 	if (AvPlayerHandleValid(m_player) && sceAvPlayerJumpToTime(m_player, t) >= 0)
 		m_frameTime = t;
 }
 
 uint64_t VideoPlayer::CurrentTime() const
-{
+{ FM_PROTO_GUARD;
 	if (!AvPlayerHandleValid(m_player)) return 0;
 	const uint64_t clock = sceAvPlayerCurrentTime(m_player);
 	const uint64_t position = clock > m_frameTime ? clock : m_frameTime;
 	return m_duration && position > m_duration ? m_duration : position;
+}
+
+void VideoPlayer::PrototypeBackground(bool hidden) {
+    FM_PROTO_GUARD;
+    VideoPlayer *p=s_active;
+    if(!p || !AvPlayerHandleValid(p->m_player))return;
+    uint64_t now=sceKernelGetSystemTimeWide();
+    if(hidden) {
+        if(!p->m_protoHiddenAt)p->m_protoHiddenAt=now;
+        if(!p->m_paused && !p->m_protoPaused && sceAvPlayerIsActive(p->m_player)) {
+            int r=sceAvPlayerPause(p->m_player);
+            fm_proto_log("video-pause",r);
+            if(r>=0)p->m_protoPaused=true;
+        }
+        p->StopAudio();
+    } else if(p->m_protoHiddenAt) {
+        p->m_startedUs+=now-p->m_protoHiddenAt;
+        p->m_protoHiddenAt=0;
+        if(p->m_protoPaused) {
+            int r=sceAvPlayerResume(p->m_player);
+            fm_proto_log("video-resume",r);
+            if(r<0)p->m_failed=true;
+            p->m_protoPaused=false;
+        }
+        if(p->m_started && !p->m_failed && !p->m_paused)p->StartAudio();
+    }
 }

@@ -61,9 +61,12 @@ namespace dialog
 		Plugin *workPlugin,
 		const wchar_t *titleText);
 
-	void OpenProgress(Plugin *workPlugin, const wchar_t *titleText, const wchar_t *messageText);
+	void OpenProgress(Plugin *workPlugin, const wchar_t *titleText, const wchar_t *messageText, bool installation = false);
 
 	void SetProgress(float percent);
+    void SetInstallFinalizing(bool finalizing);
+	void DimProgress(bool dimmed);
+	void SetInstallItem(const wchar_t *name, paf::intrusive_ptr<paf::graph::Surface> texture, const wchar_t *details = NULL);
 	void SetProgressIcon(paf::intrusive_ptr<paf::graph::Surface> texture);
 
 	void Close();

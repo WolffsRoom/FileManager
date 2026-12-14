@@ -31,7 +31,15 @@ namespace {
 	volatile bool s_watching = false;   // a RETR/STOR is waiting for its file to open
 	volatile SceUID s_fd = -1;          // the file of the current transfer
 	char s_deletePath[512];             // full path of the file being deleted
-	volatile uint32_t s_clientGeneration = 0;
+    uint32_t s_clientGeneration = 0;
+    volatile int s_resolving = 0;
+    SceUID s_statusGate = -1;
+    // Never use the lifecycle gate from a library callback: Stop joins those
+    // threads while owning that gate. Status has its own short-lived lock.
+    struct StatusGuard {
+        StatusGuard(){if(s_statusGate>=0)sceKernelLockMutex(s_statusGate,1,NULL);}
+        ~StatusGuard(){if(s_statusGate>=0)sceKernelUnlockMutex(s_statusGate,1);}
+    };
 
 	struct ResolveRequest { char ip[16]; uint32_t generation; };
 	void *ResolverAlloc(unsigned int size, int, const char *, void *) { return malloc(size); }
@@ -55,22 +63,31 @@ namespace {
 			result = sceNetResolverStartAton(resolver, &address, hostname, sizeof(hostname), 2000000, 1, 0);
 			sceNetResolverDestroy(resolver);
 		}
+		{StatusGuard guard;
 		if (result >= 0 && hostname[0] && request->generation == s_clientGeneration && s_status.clients > 0)
 		{
 			strncpy(s_status.client, hostname, sizeof(s_status.client) - 1);
 			s_status.client[sizeof(s_status.client) - 1] = 0;
 		}
-		free(request);
-		return sceKernelExitDeleteThread(0);
+        free(request);
+        __atomic_store_n(&s_resolving,0,__ATOMIC_RELEASE);
+        }
+        return sceKernelExitDeleteThread(0);
 	}
 
 	void ResolveClient(const char *ip)
 	{
+        ++s_clientGeneration;
+        s_status.client[0]=0;
+        strncpy(s_status.clientIp,ip,sizeof(s_status.clientIp)-1);
+        s_status.clientIp[sizeof(s_status.clientIp)-1]=0;
+        int expected=0;
+        if(!__atomic_compare_exchange_n(&s_resolving,&expected,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
 		ResolveRequest *request = (ResolveRequest *)malloc(sizeof(*request));
-		if (!request) return;
+		if (!request){__atomic_store_n(&s_resolving,0,__ATOMIC_RELEASE);return;}
 		strncpy(request->ip, ip, sizeof(request->ip) - 1);
 		request->ip[sizeof(request->ip) - 1] = 0;
-		request->generation = ++s_clientGeneration;
+		request->generation = s_clientGeneration;
 		s_status.client[0] = 0;
 		strncpy(s_status.clientIp, ip, sizeof(s_status.clientIp) - 1);
 		s_status.clientIp[sizeof(s_status.clientIp) - 1] = 0;
@@ -79,11 +96,14 @@ namespace {
 		{
 			if (thread >= 0) sceKernelDeleteThread(thread);
 			free(request);
+            __atomic_store_n(&s_resolving,0,__ATOMIC_RELEASE);
 		}
 	}
 
+	bool s_protoKeepAwake = false;
 	void KeepAwake(void *)
 	{
+		if (!fm_proto_foreground() || !s_running) return;
 		// The console would sleep after its idle timer while a transfer runs.
 		sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
 	}
@@ -118,6 +138,7 @@ namespace {
 	// "\t%i> CMD arg" for every command, "Connection closed by the client %i.".
 	void OnLog(const char *msg)
 	{
+        StatusGuard guard;
 		if (!msg)
 		{
 			return;
@@ -135,7 +156,7 @@ namespace {
 			Set(ftp::Activity_Connected, NULL);
 			return;
 		}
-		if (strstr(msg, "Connection closed by the client") || strstr(msg, "socket aborted"))
+		if (strstr(msg, "Connection closed by the client") || strstr(msg, "socket aborted") || strstr(msg, "socket error:"))
 		{
 			if (s_status.clients > 0)
 			{
@@ -227,6 +248,7 @@ namespace {
 		{
 			const int32_t size = 1024 * 1024;
 			s_netMemory = malloc(size);
+        if(!s_netMemory)return -1;
 			SceNetInitParam param;
 			param.memory = s_netMemory;
 			param.size = size;
@@ -256,6 +278,7 @@ extern "C" {
 	SceUID __wrap_sceIoOpen(const char *file, int flags, SceMode mode)
 	{
 		SceUID fd = __real_sceIoOpen(file, flags, mode);
+        StatusGuard guard;
 		if (s_watching && fd >= 0 && file && EndsWithName(file))
 		{
 			s_watching = false;
@@ -275,6 +298,7 @@ extern "C" {
 	int __wrap_sceIoRead(SceUID fd, void *data, SceSize size)
 	{
 		int ret = __real_sceIoRead(fd, data, size);
+        StatusGuard guard;
 		if (fd == s_fd && ret > 0)
 		{
 			s_status.done += ret;
@@ -285,6 +309,7 @@ extern "C" {
 	int __wrap_sceIoWrite(SceUID fd, const void *data, SceSize size)
 	{
 		int ret = __real_sceIoWrite(fd, data, size);
+        StatusGuard guard;
 		if (fd == s_fd && ret > 0)
 		{
 			s_status.done += ret;
@@ -294,6 +319,7 @@ extern "C" {
 
 	int __wrap_sceIoClose(SceUID fd)
 	{
+        StatusGuard guard;
 		if (fd == s_fd)
 		{
 			s_fd = -1;
@@ -314,6 +340,8 @@ int32_t ftp::EnsureNetwork()
 
 int32_t ftp::Start()
 {
+	FM_PROTO_GUARD;
+	if (!fm_proto_foreground()) return -1;
 	if (s_running)
 	{
 		return 0;
@@ -325,15 +353,15 @@ int32_t ftp::Start()
 		return ret;
 	}
 
-	sce_paf_memset(&s_status, 0, sizeof(s_status));
+    if(s_statusGate<0){s_statusGate=sceKernelCreateMutex("FM::FtpStatus",0,0,NULL);if(s_statusGate<0)return s_statusGate;}
+    {StatusGuard guard;++s_clientGeneration;sce_paf_memset(&s_status,0,sizeof(s_status));}
 	unsigned short int port = 0;
 	ret = ftpvita_init(s_status.ip, &port);
 	if (ret < 0)
 	{
 		return ret;
 	}
-	s_status.port = port;
-	s_status.activity = Activity_Waiting;
+	{StatusGuard guard;s_status.port=port;s_status.activity=Activity_Waiting;}
 
 	ftpvita_set_info_log_cb(OnLog);
 	ftpvita_set_debug_log_cb(OnLog);
@@ -346,19 +374,22 @@ int32_t ftp::Start()
 		}
 	}
 
-	paf::common::MainThreadCallList::Register(KeepAwake, NULL);
+	if (!s_protoKeepAwake) { paf::common::MainThreadCallList::Register(KeepAwake, NULL); s_protoKeepAwake=true; }
 	s_running = true;
 	return 0;
 }
 
 void ftp::Stop()
 {
+	FM_PROTO_GUARD;
 	if (!s_running)
 	{
 		return;
 	}
-	paf::common::MainThreadCallList::Unregister(KeepAwake, NULL);
+	if (s_protoKeepAwake) { paf::common::MainThreadCallList::Unregister(KeepAwake, NULL); s_protoKeepAwake=false; }
+	fm_proto_log("ftp-stop-begin",0);
 	ftpvita_fini();
+    StatusGuard guard;++s_clientGeneration;
 	s_running = false;
 	s_watching = false;
 	s_fd = -1;
@@ -366,11 +397,14 @@ void ftp::Stop()
 
 bool ftp::IsRunning()
 {
+	FM_PROTO_GUARD;
 	return s_running;
 }
 
 void ftp::GetStatus(Status *out)
 {
+	FM_PROTO_GUARD;
+    StatusGuard guard;
 	// A deletion is done once the file is gone.
 	SceIoStat stat;
 	if (s_status.activity == Activity_Deleting && s_deletePath[0] && sceIoGetstat(s_deletePath, &stat) < 0)
@@ -378,4 +412,17 @@ void ftp::GetStatus(Status *out)
 		s_status.activity = Activity_Deleted;
 	}
 	sce_paf_memcpy(out, &s_status, sizeof(s_status));
+}
+
+extern "C" void fm_proto_ftp_suspend(void) {
+    FM_PROTO_GUARD;
+    if (!s_running) return;
+    s_running=false;
+    fm_proto_log("ftp-suspend-begin",0);
+    ftpvita_fini();
+    fm_proto_log("ftp-suspend-complete",0);
+    StatusGuard guard;++s_clientGeneration;
+    s_watching=false; s_fd=-1;
+    s_status.clients=0; s_status.client[0]=s_status.clientIp[0]=0;
+
 }

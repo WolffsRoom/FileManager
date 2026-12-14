@@ -30,6 +30,8 @@ typedef struct {
 // Each returns 1 on success, 0 when cancelled, a negative error otherwise.
 int getPathInfo(const char *path, uint64_t *size, uint32_t *folders, uint32_t *files, int (*handler)(const char *path));
 int removePath(const char *path, FileProcessParam *param);
+void resetDeleteRecoveryPath(void);
+const char *getDeleteRecoveryPath(void);
 int copyFile(const char *src_path, const char *dst_path, FileProcessParam *param);
 int copyPath(const char *src_path, const char *dst_path, FileProcessParam *param);
 int movePath(const char *src_path, const char *dst_path, int flags, FileProcessParam *param);

@@ -100,7 +100,7 @@ static int payload(FmZipIo *io, Scratch *s, uint64_t offset, uint64_t compressed
         if(!consumed && !output && (!remaining || available))return INVALID;
     }
 }
-int fm_zip_extract(FmZipIo *io, uint32_t sfo_crc) {
+static int extract_archive(FmZipIo *io, uint32_t sfo_crc, int data_mode) {
     if(!io || !io->read || !io->begin || !io->write || !io->end || !io->alloc || !io->release || io->size<22)return INVALID;
     Scratch *s=io->alloc(sizeof(*s));if(!s)return (int)0x8001000c;
     int result=INVALID, found_sfo=0, found_eboot=0;
@@ -153,13 +153,14 @@ int fm_zip_extract(FmZipIo *io, uint32_t sfo_crc) {
             if(!zip64)goto done;
         }
         const char *name=s->name;while(name[0]=='.'&&name[1]=='/')name+=2;
-        if(!safe_name(name) || fm_zip_reserved_alias(name) || offset>=cd || read_at(io,offset,local,30)<0 || u32(local)!=0x04034b50 ||
+        if(!safe_name(name) || (!data_mode&&fm_zip_reserved_alias(name)) || offset>=cd || read_at(io,offset,local,30)<0 || u32(local)!=0x04034b50 ||
             u16(local+8)!=method || u16(local+6)!=flags || u16(local+26)!=name_size ||
             read_at(io,offset+30,s->local,name_size)<0 || memcmp(s->local,s->name,name_size))goto done;
         uint64_t data=offset+30+name_size+u16(local+28);
         if(data>cd || compressed>cd-data)goto done;
-        if(!strcmp(name,"sce_sys/param.sfo")) {if(found_sfo||!expected||u32(header+16)!=sfo_crc)goto done;found_sfo=1;}
-        if(!strcmp(name,"eboot.bin")) {if(found_eboot||!expected)goto done;found_eboot=1;}
+        if(!data_mode&&!strcmp(name,"sce_sys/param.sfo")) {if(found_sfo||!expected||u32(header+16)!=sfo_crc)goto done;found_sfo=1;}
+        if(!data_mode&&!strcmp(name,"eboot.bin")) {if(found_eboot||!expected)goto done;found_eboot=1;}
+        if(data_mode && header[5]==3){unsigned mode=(u32(header+38)>>16)&0170000;if(mode&&mode!=0100000&&mode!=0040000)goto done;}
         if(name[strlen(name)-1]=='/')continue;
         int action=io->begin(io->user,name,expected);
         if(action<0){result=action;goto done;}
@@ -169,7 +170,9 @@ int fm_zip_extract(FmZipIo *io, uint32_t sfo_crc) {
         if(result<0)goto done;
         if(closed<0){result=closed;goto done;}
     }
-    result=found_sfo && found_eboot && position==limit?0:INVALID;
+    result=(data_mode || (found_sfo && found_eboot)) && position==limit?0:INVALID;
 done:
     io->release(tail);io->release(s);return result;
 }
+int fm_zip_extract(FmZipIo *io,uint32_t sfo_crc){return extract_archive(io,sfo_crc,0);}
+int fm_zip_extract_data(FmZipIo *io){return extract_archive(io,0,1);}

@@ -1,0 +1,5 @@
+
+# Hash-pinned inputs must survive Windows checkout byte-for-byte.
+third_party/cacert/*.pem -text
+third_party/curl-mbedtls/**/*.patch -text
+*.sh text eol=lf

@@ -192,6 +192,10 @@ namespace paf {
 			SceFPlane impl;
 		};
 		class matrix {
+		public:
+			// SDK SceFMatrix4 stores the translation in its fourth column.
+			// Scalar access avoids cross-compiler vector-return ABI differences.
+			float translation_y() const { return impl.w.y; }
 		private:
 			SceFMatrix4 impl;
 		};
@@ -206,4 +210,4 @@ namespace paf {
 #error Current target platform is not supported or no target platform defined
 #endif
 
-#endif /* _PAF_MATH_MATH_H */ 
+#endif /* _PAF_MATH_MATH_H */

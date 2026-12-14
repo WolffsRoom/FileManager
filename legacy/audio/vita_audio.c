@@ -5,6 +5,15 @@
 #include <string.h>
 #include <malloc.h>
 #include "vita_audio.h"
+#include "core/stream_scrub.h"
+static FmStreamScrub scratch;
+static void (*scrubSeek)(double);
+static double (*scrubPosition)(void);
+static volatile int callbackActive;
+void vitaAudioSetScrubProvider(void (*seek)(double),double(*position)(void)){scrubSeek=seek;scrubPosition=position;}
+static int scratchRate=0;
+static unsigned scratchReset=0;
+void vitaAudioScratch(int rateQ8){if(rateQ8!=32767){if(rateQ8>1024)rateQ8=1024;if(rateQ8< -1024)rateQ8=-1024;}__atomic_store_n(&scratchRate,rateQ8,__ATOMIC_RELEASE);}
 
 // PCM visualizer capture buffer (aliased to player.c)
 #define PCM_BUF_SIZE 512
@@ -36,6 +45,7 @@ typedef struct
 {
 	int threadHandle;
 	int handle;
+	int frequency;
 	int volumeLeft;
 	int volumeRight;
 	vitaAudioCallback callback;
@@ -56,20 +66,27 @@ void vitaAudioSetVolume(int channel, int left, int right) {
 }
 
 int vitaAudioSetFrequency(int channel, unsigned short freq) {
+	vitaAudioStatus[channel].frequency = freq;
+	if (vitaAudioStatus[channel].handle < 0) return 0;
 	return sceAudioOutSetConfig(vitaAudioStatus[channel].handle, VITA_NUM_AUDIO_SAMPLES, freq, SCE_AUDIO_OUT_MODE_STEREO);
 }
 
-void vitaAudioSetChannelCallback(int channel, vitaAudioCallback callback, void *data)
-{
-	volatile vitaAudioChannelInfo *pci = &vitaAudioStatus[channel];
-
-	if (callback == 0)
-		pci->callback = 0;
-	else
-	{
-		pci->callback = callback;
-	}
+void vitaAudioSetChannelCallback(int channel,vitaAudioCallback callback,void*data){
+    if(channel<0||channel>=VITA_NUM_AUDIO_CHANNELS)return;
+    vitaAudioScratch(0);
+    __atomic_store_n(&vitaAudioStatus[channel].callback,NULL,__ATOMIC_RELEASE);
+    // The audio thread never takes the lifecycle lock. Wait before a decoder
+    // is freed, including a reverse window that invokes several reads.
+    while(__atomic_load_n(&callbackActive,__ATOMIC_ACQUIRE))sceKernelDelayThread(1000);
+    __atomic_add_fetch(&scratchReset,1,__ATOMIC_RELEASE);
+    vitaAudioStatus[channel].data=data;
+    __atomic_store_n(&vitaAudioStatus[channel].callback,callback,__ATOMIC_RELEASE);
 }
+struct ScrubCall{vitaAudioCallback callback;void*data;};
+static void scrub_read(void*user,int16_t*out,unsigned frames){
+    struct ScrubCall*c=(struct ScrubCall*)user;memset(out,0,frames*4);c->callback(out,frames,c->data);
+}
+static void scrub_seek(void*user,double seconds){(void)user;scrubSeek(seconds);}
 
 static int vitaAudioOutBlocking(unsigned int channel, unsigned int left, unsigned int right, void *data)
 {
@@ -93,18 +110,38 @@ static int vitaAudioOutBlocking(unsigned int channel, unsigned int left, unsigne
 static int vitaAudioChannelThread(int args, void *argp)
 {
 	volatile int bufidx = 0;
+	unsigned scratchEpoch=0;
 
 	int channel = *(int *) argp;
+    fm_proto_log("audio-thread-priority",sceKernelGetThreadCurrentPriority());
 
 	while (vitaAudioTerminate == 0)
 	{
+		if (!fm_proto_foreground() || !__atomic_load_n(&vitaAudioStatus[channel].callback,__ATOMIC_ACQUIRE)) {
+			vitaAudioScratch(0);scratch.count=0;scratch.direction=0;
+			if(vitaAudioStatus[channel].handle>=0) { sceAudioOutReleasePort(vitaAudioStatus[channel].handle); vitaAudioStatus[channel].handle=-1; }
+			sceKernelDelayThread(20000); continue;
+		}
+		if(vitaAudioStatus[channel].handle<0) {
+			vitaAudioStatus[channel].handle=sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM,VITA_NUM_AUDIO_SAMPLES,vitaAudioStatus[channel].frequency,SCE_AUDIO_OUT_MODE_STEREO);
+			if(vitaAudioStatus[channel].handle<0){sceKernelDelayThread(100000);continue;}
+		}
 		void *bufptr = &vitaAudioSoundBuffer[channel][bufidx];
 		vitaAudioCallback callback;
-		callback = vitaAudioStatus[channel].callback;
+		__atomic_store_n(&callbackActive,1,__ATOMIC_RELEASE);
+		callback = __atomic_load_n(&vitaAudioStatus[channel].callback,__ATOMIC_ACQUIRE);
 
 		if (callback)
 		{
-			callback(bufptr, VITA_NUM_AUDIO_SAMPLES, vitaAudioStatus[channel].data);
+			unsigned epoch=__atomic_load_n(&scratchReset,__ATOMIC_ACQUIRE);
+            if(epoch!=scratchEpoch){scratchEpoch=epoch;scratch.count=0;scratch.direction=0;}
+            int rate=__atomic_load_n(&scratchRate,__ATOMIC_ACQUIRE);
+            if(rate==32767)memset(bufptr,0,VITA_NUM_AUDIO_SAMPLES*4);
+            else if(rate&&scrubSeek&&scrubPosition){
+                struct ScrubCall call={callback,vitaAudioStatus[channel].data};
+                fm_stream_scrub(&scratch,(int16_t*)bufptr,VITA_NUM_AUDIO_SAMPLES,rate,vitaAudioStatus[channel].frequency,scrubPosition(),scrub_read,scrub_seek,&call);
+            }else{callback(bufptr,VITA_NUM_AUDIO_SAMPLES,vitaAudioStatus[channel].data);scratch.direction=0;scratch.count=0;
+                short*pcm=(short*)bufptr;scratch.last[0]=pcm[(VITA_NUM_AUDIO_SAMPLES-1)*2];scratch.last[1]=pcm[(VITA_NUM_AUDIO_SAMPLES-1)*2+1];}
 			if (pcm_viz_enabled)
 			{
 				short *pcm = (short *)bufptr;
@@ -119,6 +156,7 @@ static int vitaAudioChannelThread(int args, void *argp)
 			for (i=0; i<VITA_NUM_AUDIO_SAMPLES; ++i) *(ptr++)=0;
 		}
 
+		__atomic_store_n(&callbackActive,0,__ATOMIC_RELEASE);
 		vitaAudioOutBlocking(channel, vitaAudioStatus[channel].volumeLeft, vitaAudioStatus[channel].volumeRight, bufptr);
 
 		bufidx = (bufidx ? 0:1);
@@ -140,6 +178,7 @@ int vitaAudioInit(int priority)
 
 	for (i = 0; i < VITA_NUM_AUDIO_CHANNELS; i++)
 	{
+		vitaAudioStatus[i].frequency = 44100;
 		vitaAudioStatus[i].handle = -1;
 		vitaAudioStatus[i].threadHandle = -1;
 		vitaAudioStatus[i].volumeRight = VITA_VOLUME_MAX;

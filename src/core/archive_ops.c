@@ -7,11 +7,25 @@
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
+#include <errno.h>
 
 #include "legacy/vitashell_error.h"
 #include "core/archive_ops.h"
+#include "core/theme_asset_map.h"
+#include "core/archive_temp.h"
 
 #define ARCHIVE_BUFFER_SIZE (512 * 1024)
+
+static void archiveFailure(struct archive *a,const char *phase){
+  SceUID fd=sceIoOpen("ux0:data/FileManager/archive.log",SCE_O_WRONLY|SCE_O_CREAT|SCE_O_APPEND,0666);
+  if(fd<0)return;
+  char message[384];const char *error=archive_error_string(a);
+  int n=snprintf(message,sizeof(message),"%s: errno=%d %s\n",phase,archive_errno(a),error?error:"unknown");
+  if(n>0)sceIoWrite(fd,message,n<(int)sizeof(message)?n:(int)sizeof(message)-1);sceIoClose(fd);
+}
+static const char *entryName(struct archive_entry *entry){
+  const char *name=archive_entry_pathname_utf8(entry);return name?name:archive_entry_pathname(entry);
+}
 
 static int cancelled(FileProcessParam *param) {
   return param && param->cancelHandler && param->cancelHandler();
@@ -158,7 +172,7 @@ int archiveExtractSelected(const char *archivePath, const char *destination,
       ((headerResult = archive_read_next_header(reader, &entry)) == ARCHIVE_OK || headerResult == ARCHIVE_WARN)) {
     char name[MAX_PATH_LENGTH];
     int type = memberType(entry);
-    if (!type || !safeArchivePath(archive_entry_pathname(entry), name) || !selected(name, members, count)) {
+    if (!type || !safeArchivePath(entryName(entry), name) || !selected(name, members, count)) {
       continue;
     }
     found = 1;
@@ -265,7 +279,7 @@ int archiveIndexOpen(const char *path, ArchiveIndex **out) {
   while ((status = archive_read_next_header(reader, &entry)) == ARCHIVE_OK || status == ARCHIVE_WARN) {
     char normalized[MAX_PATH_LENGTH];
     int type = memberType(entry);
-    if (!type || !safeArchivePath(archive_entry_pathname(entry), normalized)) continue;
+    if (!type || !safeArchivePath(entryName(entry), normalized)) continue;
     if (index->count == capacity) {
       if (capacity > UINT32_MAX / 2 / sizeof(*index->members)) {
         result = VITASHELL_ERROR_NO_MEMORY;
@@ -347,7 +361,25 @@ static const char *baseName(const char *path) {
 }
 
 static int addToZip(struct archive *writer, const char *diskPath, const char *zipPath,
-                    void *buffer, FileProcessParam *param) {
+                    void *buffer, FileProcessParam *param, const char *themeRoot, unsigned depth) {
+  if(depth>64)return VITASHELL_ERROR_INTERNAL;
+  // Installation-generated credentials belong to the installed copy, not a
+  // repacked homebrew VPK. The installer generates a fresh head/work pair.
+  if(themeRoot && (!strcmp(zipPath,"sce_sys/package") ||
+                  !strncmp(zipPath,"sce_sys/package/",16))) return 1;
+  char replacement[MAX_PATH_LENGTH];
+  if(themeRoot){
+    const char *asset=fm_theme_asset_key(zipPath);
+    if(asset){
+      if(snprintf(replacement,sizeof(replacement),"%s/%s",themeRoot,asset)>=(int)sizeof(replacement))return VITASHELL_ERROR_INTERNAL;
+      SceIoStat present={0};int exists=sceIoGetstat(replacement,&present)>=0;
+      if(!exists&&!strcmp(asset,"bg0.png")){
+        if(snprintf(replacement,sizeof(replacement),"%s/labg.png",themeRoot)>=(int)sizeof(replacement))return VITASHELL_ERROR_INTERNAL;
+      }
+      // Existing colour presets intentionally keep the installed startup art.
+      if(exists||strcmp(asset,"startup.png"))diskPath=replacement;
+    }
+  }
   SceIoStat stat;
   memset(&stat, 0, sizeof(stat));
   int res = sceIoGetstat(diskPath, &stat);
@@ -365,7 +397,7 @@ static int addToZip(struct archive *writer, const char *diskPath, const char *zi
   }
   res = archive_write_header(writer, entry);
   archive_entry_free(entry);
-  if (res < ARCHIVE_OK) return VITASHELL_ERROR_INTERNAL;
+  if (res < ARCHIVE_OK) {archiveFailure(writer,"write-header");return VITASHELL_ERROR_INTERNAL;}
 
   if (SCE_S_ISDIR(stat.st_mode)) {
     SceUID dir = sceIoDopen(diskPath);
@@ -376,12 +408,13 @@ static int addToZip(struct archive *writer, const char *diskPath, const char *zi
       int count = sceIoDread(dir, &child);
       if (count < 0) { res = count; break; }
       if (count == 0) { res = 1; break; }
+      if(!strcmp(child.d_name,".")||!strcmp(child.d_name,".."))continue;
       char childDisk[MAX_PATH_LENGTH], childZip[MAX_PATH_LENGTH];
       if (snprintf(childDisk, sizeof(childDisk), "%s/%s", diskPath, child.d_name) >= (int)sizeof(childDisk) ||
           snprintf(childZip, sizeof(childZip), "%s/%s", zipPath, child.d_name) >= (int)sizeof(childZip)) {
         res = VITASHELL_ERROR_INTERNAL; break;
       }
-      res = addToZip(writer, childDisk, childZip, buffer, param);
+      res = addToZip(writer, childDisk, childZip, buffer, param,themeRoot,depth+1);
       if (res <= 0) break;
     }
     sceIoDclose(dir);
@@ -396,38 +429,71 @@ static int addToZip(struct archive *writer, const char *diskPath, const char *zi
     if (read < 0) { res = read; break; }
     if (read == 0) break;
     la_ssize_t written = archive_write_data(writer, buffer, read);
-    if (written != read) { res = VITASHELL_ERROR_INTERNAL; break; }
+    if (written != read) { archiveFailure(writer,"write-data");res = VITASHELL_ERROR_INTERNAL; break; }
     progressed(param, (uint64_t)read);
   }
   sceIoClose(fd);
   return cancelled(param) ? 0 : res;
 }
 
-int archiveCreateZip(const char *zipPath, const char **sources, int sourceCount, FileProcessParam *param) {
+static int createArchive(const char *zipPath,const char **sources,int sourceCount,int format,const char *themeRoot,FileProcessParam *param) {
   if (!zipPath || !sources || sourceCount <= 0) return VITASHELL_ERROR_INTERNAL;
   struct archive *writer = archive_write_new();
-  archive_write_set_format_zip(writer);
+  if(!writer)return VITASHELL_ERROR_NO_MEMORY;
+  int configured=format==FM_ARCHIVE_7Z?archive_write_set_format_7zip(writer):archive_write_set_format_zip(writer);
+  if(configured!=ARCHIVE_OK){archive_write_free(writer);return VITASHELL_ERROR_INTERNAL;}
   // Level 1 keeps compression useful while avoiding the large CPU cost of
   // VitaShell/minizip's former default on the Vita's ARM cores.
-  archive_write_set_options(writer, "zip:compression=deflate,zip:compression-level=1");
+  configured=archive_write_set_options(writer,format==FM_ARCHIVE_7Z?"7zip:compression=deflate,7zip:compression-level=1":"zip:compression=deflate,zip:compression-level=1,zip:hdrcharset=UTF-8");
+  if(configured<ARCHIVE_OK){archiveFailure(writer,"configure-writer");archive_write_free(writer);return VITASHELL_ERROR_INTERNAL;}
+  const int spool=format==FM_ARCHIVE_7Z;
+  if(spool&&fmArchiveTempBegin()<0){archive_set_error(writer,errno,"Cannot create local 7z spool");archiveFailure(writer,"prepare-spool");archive_write_free(writer);return VITASHELL_ERROR_INTERNAL;}
   if (archive_write_open_filename(writer, zipPath) != ARCHIVE_OK) {
+    archiveFailure(writer,"open-writer");
     archive_write_free(writer);
+    if(spool)fmArchiveTempEnd();
     return VITASHELL_ERROR_INTERNAL;
   }
   void *buffer = malloc(ARCHIVE_BUFFER_SIZE);
   if (!buffer) {
     archive_write_close(writer);
     archive_write_free(writer);
+    if(spool)fmArchiveTempEnd();
     return VITASHELL_ERROR_NO_MEMORY;
   }
 
   int result = 1;
-  for (int i = 0; i < sourceCount && result > 0 && !cancelled(param); ++i)
-    result = addToZip(writer, sources[i], baseName(sources[i]), buffer, param);
+  for (int i = 0; i < sourceCount && result > 0 && !cancelled(param); ++i){
+    if(format==FM_ARCHIVE_VPK){
+      // A VPK's eboot.bin and sce_sys must be at the archive root.
+      SceUID dir=sceIoDopen(sources[i]);if(sourceCount!=1||dir<0){result=VITASHELL_ERROR_INTERNAL;break;}
+      SceIoDirent ent;int n=0;
+      while(!cancelled(param)&&(n=sceIoDread(dir,&ent))>0){
+        if(!strcmp(ent.d_name,".")||!strcmp(ent.d_name,".."))continue;
+        char child[MAX_PATH_LENGTH];if(snprintf(child,sizeof(child),"%s/%s",sources[i],ent.d_name)>=(int)sizeof(child)){result=VITASHELL_ERROR_INTERNAL;break;}
+        result=addToZip(writer,child,ent.d_name,buffer,param,themeRoot,0);if(result<=0)break;
+      }
+      sceIoDclose(dir);if(result>0&&n<0)result=n;
+    }else result = addToZip(writer, sources[i], baseName(sources[i]), buffer, param,NULL,0);
+  }
   if (cancelled(param)) result = 0;
   free(buffer);
-  archive_write_close(writer);
+  int closed=archive_write_close(writer);if(closed<ARCHIVE_OK){archiveFailure(writer,"close-writer");if(result>0)result=VITASHELL_ERROR_INTERNAL;}
   archive_write_free(writer);
+  if(spool)fmArchiveTempEnd();
   if (result <= 0) sceIoRemove(zipPath);
   return result;
+}
+int archiveCreateZip(const char *path,const char **sources,int count,FileProcessParam *param){return createArchive(path,sources,count,FM_ARCHIVE_ZIP,NULL,param);}
+int archiveCreateFormat(const char *path,const char **sources,int count,int format,FileProcessParam *param){
+  if(!path||!sources||count<1)return VITASHELL_ERROR_INTERNAL;
+  if(format<FM_ARCHIVE_ZIP||format>FM_ARCHIVE_VPK)return VITASHELL_ERROR_INTERNAL;
+  if(format==FM_ARCHIVE_VPK){
+    char sfo[MAX_PATH_LENGTH],eboot[MAX_PATH_LENGTH];SceIoStat st;
+    if(count!=1||snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",sources[0])>=(int)sizeof(sfo)||snprintf(eboot,sizeof(eboot),"%s/eboot.bin",sources[0])>=(int)sizeof(eboot)||sceIoGetstat(sfo,&st)<0||sceIoGetstat(eboot,&st)<0)return VITASHELL_ERROR_INTERNAL;
+  }
+  return createArchive(path,sources,count,format,NULL,param);
+}
+int archiveCreateThemeVpk(const char *path,const char *appRoot,const char *themeRoot,FileProcessParam *param){
+  return createArchive(path,&appRoot,1,FM_ARCHIVE_VPK,themeRoot,param);
 }

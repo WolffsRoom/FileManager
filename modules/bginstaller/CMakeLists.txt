@@ -13,9 +13,14 @@ add_executable(bginstaller
   native_ui.cpp
   native_queue.cpp
   native_extract.cpp
+  local_queue.cpp
+  native_progress.cpp
+  ../../src/core/local_install.c
   ../../src/core/background_zip.c
   ../../third_party/miniz/miniz_tinfl.c
   ../../src/core/install_queue.c
+  ../../src/core/source_proof.c
+  ../../legacy/sha1.c
   ../../third_party/liveareaplus/src/metrics.c
 )
 
@@ -28,12 +33,14 @@ target_link_options(bginstaller PRIVATE -Wl,-q -nostdlib)
 
 target_link_libraries(bginstaller
   SceLibKernel_stub
+  SceKernelModulemgr_stub
   SceKernelThreadMgr_stub
   SceIofilemgr_stub
   SceSysmodule_stub
   SceAppMgr_stub
   SceDriverUser_stub
   SceNet_stub_weak
+  SceNotificationUtil_stub_weak
   taihen_stub
   SceShellSvc_stub
   ScePaf_stub
@@ -44,3 +51,11 @@ target_link_libraries(bginstaller
 )
 
 vita_create_self(bginstaller.suprx bginstaller CONFIG exports.yml UNSAFE)
+
+if(FM_SHARED_DATA_SERVICE)
+  target_compile_definitions(bginstaller PRIVATE FM_SHARED_DATA_SERVICE)
+  target_sources(bginstaller PRIVATE "${FM_LP_SOURCE_DIR}/src/vita/data_worker.cpp" "${FM_LP_SOURCE_DIR}/src/vita/data_queue_io.c" "${FM_LP_SOURCE_DIR}/src/vita/tls_platform.c" "${FM_LP_SOURCE_DIR}/src/vita/data_runtime.c")
+  target_link_options(bginstaller PRIVATE -Wl,--undefined=__aeabi_uidiv -Wl,--undefined=__aeabi_uidivmod)
+  target_include_directories(bginstaller PRIVATE "${FM_LP_SOURCE_DIR}/include" "${FM_LP_SOURCE_DIR}/src/vita" "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(bginstaller lp_tls SceRtc_stub SceProcessmgr_stub)
+endif()

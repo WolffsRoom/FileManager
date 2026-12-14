@@ -25,6 +25,7 @@ int musicOpen(const char *path, MusicInfo *info);
 void musicClose(void);
 void musicTogglePause(void);
 int musicIsOpen(void);
+const char *musicCurrentPath(void);
 int musicIsPaused(void);
 void musicPause(void);
 void musicResume(void);
@@ -33,6 +34,8 @@ int musicEnded(void);
 float musicPercent(void);
 void musicTime(char *out);            /* elapsed "mm:ss" */
 void musicSeek(double seconds);
+void musicScratch(float rate);
+void musicScratchHold(void);
 void musicSetWaveformEnabled(int enabled);
 int musicWaveform(float *bars, int count);
 

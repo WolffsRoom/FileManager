@@ -17,12 +17,18 @@ public:
 	static bool Open(paf::ui::Widget *parentRoot, ResultCallback cb, void *userdata);
 	void Update();
 	void Close();
+	static void PrototypeBackground(bool hidden);
 
 private:
 	QrMenu(paf::ui::Widget *parentRoot, ResultCallback cb, void *userdata);
 	~QrMenu();
 	void StopCamera();
 	void Finish();
+	bool StartWorker();
+	void StopWorker();
+	static int DecodeThread(SceSize args, void *userdata);
+	int TryDecode(const uint8_t *gray);
+	void SubmitFrame();
 
 	paf::ui::Widget *m_parentRoot;
 	paf::ui::Scene *m_root;
@@ -43,6 +49,20 @@ private:
 	bool m_streaming;
 	bool m_taskRegistered;
 	bool m_closing;
+	enum FrameState { Frame_Empty, Frame_Writing, Frame_Ready, Frame_Busy, Frame_Result };
+	SceUID m_decodeMutex = -1;
+	SceUID m_decodeSignal = -1;
+	SceUID m_decodeThread = -1;
+	volatile int m_workerRun = 0;
+	FrameState m_frameState = Frame_Empty;
+	uint8_t *m_gray = NULL;
+	uint8_t *m_scratch = NULL;
+	uint32_t *m_integral = NULL;
+	unsigned m_decodeEpoch = 0;
+	unsigned m_failures = 0;
+	int m_payloadLength = 0;
+	char m_payload[2048] = {};
+	bool m_backgroundPaused = false;
 	paf::string m_result;
 	ResultCallback m_cb;
 	void *m_userdata;

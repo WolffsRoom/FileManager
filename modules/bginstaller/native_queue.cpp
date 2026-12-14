@@ -1,9 +1,12 @@
 // Native BGDL export interception follows BetterHomebrewBrowser / bgvpk.
 // Firmware offsets: SKGleba, Muhammad Ibrahim, GPL-3.0-or-later.
 #include <sdk_compat.h>
+#include <string.h>
 #include <psp2/net/net.h>
 #include <psp2/io/stat.h>
+#include <psp2/io/dirent.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/modulemgr.h>
 #include <taihen.h>
 #include "core/install_queue.h"
 #include "native_queue.h"
@@ -18,6 +21,13 @@ static SceUID exportHook = -1, typeHook = -1, toastHook = -1;
 static SceUID serverThread = -1, gate = -1, dispatchGate = -1;
 static int listener = -1, connectionSocket = -1;
 static volatile int alive, exportsRunning;
+#ifdef LP_UNIFIED
+extern "C" int lp_export_result(unsigned int *,int);
+extern "C" int lp_type_result(int *,char **,int);
+static SceUID methodPatch=-1;
+static bool hooksExposed;
+static volatile bool unifiedReady;
+#endif
 
 void fm_native_release_app(const char *titleid)
 {
@@ -38,27 +48,39 @@ template <typename Function> static Function next_hook(tai_hook_ref_t ref)
     return reinterpret_cast<Function>(next ? next->func : current->old);
 }
 
-static int has_app()
-{
-    int apps[16] = {};
-    int count = sceAppMgrGetRunningAppIdListForShell(apps, 16);
-    if (count < 0) return count;
-    if (count > 16) return (int)0x80010016;
-    for (int i = 0; i < count; ++i) {
-        char name[32] = {};
-        int result = sceAppMgrGetNameById(sceAppMgrGetProcessIdByAppIdForShell(apps[i]), name);
-        if (result < 0) return result;
-        // Layout from GrapheneCt's SceAppMgrAppStatus (128 bytes).
-        uint32_t status[32] = {};
-        result = sceAppMgrGetStatusByName(name, status);
-        if (result < 0) return result;
-        if (status[0x38 / 4]) return 1;
-    }
-    return 0;
+void fm_native_budget_sample(const char *stage){
+    SceAppMgrBudgetInfo info={};info.size=sizeof(info);
+    int result=sceAppMgrGetBudgetInfo(&info);fm_install_trace(stage,result);
+    if(result>=0){fm_install_trace("shell-free-main",info.free_user_rw);fm_install_trace("shell-free-phycont",info.free_phycont_mem);}
 }
 
 int fm_native_install_lock() { return sceKernelLockMutex(gate, 1, nullptr); }
 void fm_native_install_unlock() { sceKernelUnlockMutex(gate, 1); }
+// Only the executable being replaced must leave memory during self-update.
+// Other games/apps are left to the platform's own installation policy.
+int fm_native_self_update_wait(const char *titleid){
+    if(!titleid||strcmp(titleid,FM_BG_APP_TITLEID))return 0;
+    SceUID pid=-1;int result=sceAppMgrGetIdByName(&pid,FM_BG_APP_TITLEID);
+    if(result<0)return (uint32_t)result==0x80802012u?0:result;
+    return pid>0?1:(int)0x80010016;
+}
+int fm_native_process_present(int pid) {
+    if (pid <= 0) return (int)0x80010016;
+    // The game-app list can omit native/system utilities. Absence from that
+    // list is not evidence that the producer exited: cleaning its PREPARING
+    // tree then races the producer's metadata validation and publication.
+    SceUID current=-1;
+    int result=sceAppMgrGetIdByName(&current,FM_BG_APP_TITLEID);
+    if(result>=0 && current==pid)return 1;
+    if(result<0 && (uint32_t)result!=0x80802012u)return result;
+    char name[32]={};
+    result=sceAppMgrGetNameById(pid,name);
+    if(result<0)return (uint32_t)result==0x80802012u?0:result;
+    if(!name[0] || sceClibStrnlen(name,sizeof(name))==sizeof(name))return (int)0x80010016;
+    current=-1;result=sceAppMgrGetIdByName(&current,name);
+    if(result<0)return (uint32_t)result==0x80802012u?0:result;
+    return current==pid?1:0;
+}
 
 static int task_job(uint32_t id, FmInstallJob *job)
 {
@@ -81,7 +103,7 @@ static int task_job(uint32_t id, FmInstallJob *job)
             window[15] = chunk[j];
             uint32_t token;
             if (!chunk[j] && fm_queue_token(window, &token) && fm_queue_read(token, job) >= 0 &&
-                (job->task_id < 0 || job->task_id == (int32_t)id)) {
+                (job->task_id == -1 || job->task_id == (int32_t)id)) {
                 job->task_id = id; found = 1; break;
             }
         }
@@ -93,10 +115,19 @@ static int task_job(uint32_t id, FmInstallJob *job)
 static int export_file(unsigned int *data)
 {
     int result = next_hook<decltype(&export_file)>(exportRef)(data);
+#ifdef LP_UNIFIED
+    if (!unifiedReady) return result;
+#endif
     if ((uint32_t)result != 0x80101a09u || !data || !data[0]) return result;
     uint32_t id = *(uint32_t *)(uintptr_t)data[0];
     FmInstallJob job;
-    if (!task_job(id, &job)) return result;
+    if (!task_job(id, &job)) {
+#ifdef LP_UNIFIED
+        return lp_export_result(data,result);
+#else
+        return result;
+#endif
+    }
     __sync_add_and_fetch(&exportsRunning, 1);
     int locked = sceKernelLockMutex(dispatchGate, 1, nullptr);
     if (locked < 0) { __sync_sub_and_fetch(&exportsRunning, 1); return locked; }
@@ -117,7 +148,7 @@ static int export_file(unsigned int *data)
         // payload is already being processed by this resident Shell module.
         int present = 0;
         uint64_t waitStarted = sceKernelGetProcessTimeWide();
-        while (result >= 0 && alive && (present = has_app()) > 0) sceKernelDelayThread(100000);
+        while (result >= 0 && alive && (present = fm_native_self_update_wait(job.titleid)) > 0) sceKernelDelayThread(100000);
         fm_install_trace("foreground-wait-ms",(int)((sceKernelGetProcessTimeWide()-waitStarted)/1000));
         if (result >= 0 && !alive) result = (int)0x80010010;
         if (result >= 0 && present < 0) result = present;
@@ -145,16 +176,23 @@ static int export_file(unsigned int *data)
 static int get_type(int unknown, int *type, char **filename, char **mime)
 {
     int result = next_hook<decltype(&get_type)>(typeRef)(unknown, type, filename, mime);
+#ifdef LP_UNIFIED
+    if (!unifiedReady) return result;
+#endif
     if ((uint32_t)result != 0x80103a21u || !filename || !*filename) return result;
     const char *base = *filename;
     for (const char *p = base; *p; ++p) if (*p == '/') base = p + 1;
     uint32_t token;
     FmInstallJob job;
-    if (fm_queue_token(base, &token) && fm_queue_read(token, &job) >= 0) {
+    if (fm_queue_token(base, &token) && fm_queue_read(token, &job) >= 0 && job.task_id>=-1) {
         if (type) *type = 1;
         return 0;
     }
+#ifdef LP_UNIFIED
+    return lp_type_result(type,filename,result);
+#else
     return result;
+#endif
 }
 
 static int toast(void *data, unsigned int argument)
@@ -273,14 +311,31 @@ static int server(SceSize, void *)
     return 0;
 }
 
-int fm_native_queue_init()
+int fm_native_queue_init_local()
 {
     // Reciprocal ownership guard: LP may have started before this helper was
     // requested. Until a delegation adapter exists, never add competing hooks.
+#ifndef LP_UNIFIED
     tai_module_info_t unified = {};
     unified.size = sizeof(unified);
     if (taiGetModuleInfo("LiveAreaPlus", &unified) >= 0)
         return (int)0x80010010;
+    unified.size=sizeof(unified);
+    if(taiGetModuleInfo("FMBackgroundInstaller7",&unified)>=0 || taiGetModuleInfo("FMBackgroundInstaller8",&unified)>=0)
+        return (int)0x80010010; // Reboot rather than run two promoters.
+    // A missing/delayed heartbeat is not proof that a consumer disappeared.
+    // The module manager has registered this image before its entry point.
+    SceUID modules[512];SceSize count=512;bool sawSelf=false;
+    SceUID self=sceKernelGetModuleIdByAddr((void*)(uintptr_t)&fm_native_queue_init_local);
+    if(self<0||sceKernelGetModuleList(0xff,modules,&count)<0||count>=512)return (int)0x80010010;
+    for(SceSize i=0;i<count;i++){
+        if(modules[i]==self){sawSelf=true;continue;}
+        SceKernelModuleInfo loaded={};loaded.size=sizeof(loaded);
+        if(sceKernelGetModuleInfo(modules[i],&loaded)<0)return (int)0x80010010;
+        if(!sceClibStrncmp(loaded.module_name,"FMBackgroundInstaller9",sizeof(loaded.module_name)))return (int)0x80010010;
+    }
+    if(!sawSelf)return (int)0x80010010;
+#endif
     tai_module_info_t info = {};
     info.size = sizeof(info);
     int result = taiGetModuleInfo("SceShell", &info);
@@ -294,10 +349,28 @@ int fm_native_queue_init()
     dispatchGate = sceKernelCreateMutex("FM::NativeQueueDispatch", 0, 0, nullptr);
     fm_install_trace("init-dispatch-mutex", dispatchGate);
     if (dispatchGate < 0) { result = dispatchGate; fm_native_queue_stop(); return result; }
+    return 0;
+}
+
+int fm_native_queue_init()
+{
+    int result=fm_native_queue_init_local();if(result<0)return result;
+    tai_module_info_t info={};info.size=sizeof(info);
+    result=taiGetModuleInfo("SceShell",&info);if(result<0)return result;
+#ifdef LP_UNIFIED
+    methodPatch=taiInjectData(info.modid,0,0x50a9e8,"GET",4);
+    if(methodPatch<0)return methodPatch;
+    hooksExposed=true;
+#endif
     exportHook = taiHookFunctionOffset(&exportRef, info.modid, 0, 0x11644e, 1, (const void *)export_file);
     typeHook = taiHookFunctionOffset(&typeRef, info.modid, 0, 0x11b63c, 1, (const void *)get_type);
+#ifndef LP_UNIFIED
     toastHook = taiHookFunctionOffset(&toastRef, info.modid, 0, 0xfd94c, 1, (const void *)toast);
     result = exportHook < 0 ? exportHook : typeHook < 0 ? typeHook : toastHook;
+#else
+    // The toast function has no verified fingerprint in the unified adapter.
+    result = exportHook < 0 ? exportHook : typeHook;
+#endif
     fm_install_trace("init-download-hooks", result);
     if (result < 0) { fm_native_queue_stop(); return result; }
     if (sceSysmoduleIsLoaded(SCE_SYSMODULE_NET) < 0) {
@@ -337,11 +410,17 @@ int fm_native_queue_init()
         serverThread = -1;
         fm_native_queue_stop(); return result;
     }
+#ifdef LP_UNIFIED
+    unifiedReady = true;
+#endif
     return 0;
 }
 
 int fm_native_queue_stop()
 {
+#ifdef LP_UNIFIED
+    unifiedReady = false;
+#endif
     if (exportsRunning) return (int)0x80010010;
     alive = 0;
     if (listener >= 0) { sceNetSocketAbort(listener, 0); sceNetSocketClose(listener); listener = -1; }
@@ -354,6 +433,12 @@ int fm_native_queue_stop()
     if (toastHook >= 0) { taiHookRelease(toastHook, toastRef); toastHook = -1; }
     if (typeHook >= 0) { taiHookRelease(typeHook, typeRef); typeHook = -1; }
     if (exportHook >= 0) { taiHookRelease(exportHook, exportRef); exportHook = -1; }
+#ifdef LP_UNIFIED
+    if (methodPatch >= 0 && taiInjectRelease(methodPatch) >= 0) methodPatch = -1;
+    // Release patches on failure, but retain callback code and synchronization
+    // objects: releasing a taiHEN handle is not a callback quiescence barrier.
+    if (hooksExposed) return (int)0x80010010;
+#endif
     if (gate >= 0) { sceKernelDeleteMutex(gate); gate = -1; }
     if (dispatchGate >= 0) { sceKernelDeleteMutex(dispatchGate); dispatchGate = -1; }
     return 0;

@@ -6,6 +6,7 @@
 #include "common.h"
 #include "event.h"
 #include "option_menu.h"
+#include "core/context_layout.h"
 #include <new>
 
 
@@ -18,13 +19,13 @@ using namespace paf;
 const float k_minBtLen = 202.0f;
 
 OptionMenu *OptionMenu::Create(Plugin *plugin, ui::Widget *parent, paf::vector<Button> *buttons,
-	uint32_t pageHash, int32_t tag)
+	uint32_t pageHash, int32_t tag, const Origin *origin)
 {
 	if (!plugin || !parent || !buttons || buttons->empty()) return NULL;
 	// Do not call a C++ constructor with a null this pointer (seen in the Vita dumps).
 	void *memory = ::operator new(sizeof(OptionMenu), std::nothrow);
 	if (!memory) return NULL;
-	OptionMenu *menu = new (memory) OptionMenu(plugin, parent, buttons, pageHash, tag);
+	OptionMenu *menu = new (memory) OptionMenu(plugin, parent, buttons, pageHash, tag, origin);
 	if (!menu->m_rootScene || !menu->m_optPlaneRoot)
 	{
 		delete menu;
@@ -55,7 +56,7 @@ void OptionMenu::OnButton(ui::Widget *wdg)
 	}, this);
 }
 
-OptionMenu::OptionMenu(Plugin *workPlugin, ui::Widget *root, paf::vector<Button> *buttons, uint32_t pageHash, int32_t tag) :
+OptionMenu::OptionMenu(Plugin *workPlugin, ui::Widget *root, paf::vector<Button> *buttons, uint32_t pageHash, int32_t tag, const Origin *origin) :
 	m_closing(false), m_selectedHash(0), m_plugin(workPlugin), m_rootScene(NULL),
 	m_parentRoot(root), m_optPlaneRoot(NULL), m_buttonCount(buttons ? buttons->size() : 0),
 	m_pageHash(pageHash), m_tag(tag)
@@ -78,7 +79,7 @@ OptionMenu::OptionMenu(Plugin *workPlugin, ui::Widget *root, paf::vector<Button>
 
 	m_parentRoot->SetActivate(false);
 
-	m_plugin->TemplateOpen(m_rootScene, template_option_menu_base, tmpParam);
+	m_plugin->TemplateOpen(m_rootScene, origin ? template_option_menu_context : template_option_menu_base, tmpParam);
 
 	closeButton = m_rootScene->FindChild(button_option_menu_close);
 	if (!closeButton) return;
@@ -141,7 +142,7 @@ OptionMenu::OptionMenu(Plugin *workPlugin, ui::Widget *root, paf::vector<Button>
 		graph::TextObj *labelObj = static_cast<graph::TextObj *>(button->GetDrawObj(ui::Button::OBJ_LABEL));
 		if (labelObj && !btItem.label.empty())
 		{
-			float point = btItem.label.length() > 34 ? 18.0f : (btItem.label.length() > 24 ? 22.0f : 28.0f);
+			float point = fm_context_label_point(m_buttonCount,btItem.label.length());
 			labelObj->SetStyleAttribute(graph::TextStyleAttribute_Point, 0, btItem.label.length(), point);
 		}
 		button->AddEventCallback(ui::Button::CB_BTN_DECIDE,
@@ -166,9 +167,10 @@ OptionMenu::OptionMenu(Plugin *workPlugin, ui::Widget *root, paf::vector<Button>
 	// Size synchronously. The former CB_STATE_READY callback could run after the
 	// menu had already closed, which caused the addcont navigation crash.
 	float len = k_minBtLen + (maxLen > 18 ? (maxLen - 18) * 10.0f : 0.0f);
-	if (len > 620.0f) len = 620.0f;
-	math::v4 btSz(len, 60.0f);
-	math::v4 plSz(len + 12.0f, 12.0f + 60.0f * m_buttonCount);
+	if (len > (origin?300.0f:620.0f)) len = origin?300.0f:620.0f;
+	const float rowHeight = fm_context_row_height(m_buttonCount);
+	math::v4 btSz(len, rowHeight);
+	math::v4 plSz(len + 12.0f, 12.0f + rowHeight * m_buttonCount);
 	math::v4 plPos(264.0f + ((202.0f - plSz.extract_x()) / 2.0f), 43.0f);
 	for (int i = 0; i < m_buttonCount; i++)
 	{
@@ -178,12 +180,30 @@ OptionMenu::OptionMenu(Plugin *workPlugin, ui::Widget *root, paf::vector<Button>
 		button->SetSize(btSz);
 	}
 	m_optPlaneRoot->SetSize(plSz);
+	if(origin) {
+		m_origin=*origin;
+		const FmContextLayout layout=fm_context_layout(plSz.x(),plSz.y(),origin->y);
+		m_nativeTailX=layout.arrowX;
+		plPos=math::v4(layout.x,layout.y,0,0);
+	}
 	m_optPlaneRoot->SetPos(plPos);
+	UpdateOrigin();
 	m_optPlaneRoot->Show(common::transition::Type_Popup4, 0.0f);
+	if(m_origin.nativeTail)common::MainThreadCallList::Register(OriginTask,this);
+}
+
+void OptionMenu::OriginTask(void *userdata) { static_cast<OptionMenu *>(userdata)->UpdateOrigin(); }
+void OptionMenu::UpdateOrigin()
+{
+	if (m_origin.nativeTail) {
+		m_origin.nativeTail(m_origin.userdata,m_nativeTailX,!m_closing);
+	}
 }
 
 OptionMenu::~OptionMenu()
 {
+	common::MainThreadCallList::Unregister(OriginTask,this);
+	if(m_origin.nativeTail)m_origin.nativeTail(m_origin.userdata,m_nativeTailX,false);
 	Plugin::PageCloseParam closeParam;
 
 	if (m_rootScene)

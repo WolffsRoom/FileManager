@@ -83,23 +83,23 @@ static void PluginStart(Plugin *plugin)
 	s_uiMutex = sceKernelCreateMutex("FM::UiDeferred", 0, 0, NULL);
 	if (s_uiMutex >= 0) common::MainThreadCallList::Register(DrainDeferredUi, NULL);
 
+	fm_proto_start();
 	new BrowserMenu();
 }
 
 int main()
 {
+	fm_proto_log("main-enter", 0);
 	// Same CPU clock as FMVita, plus bus and GPU: keeps long lists and transitions smooth.
-	scePowerSetArmClockFrequency(444);
-	scePowerSetBusClockFrequency(222);
-	scePowerSetGpuClockFrequency(222);
+	// System-profile prototype leaves shared clocks under system control.
 
 	Framework::InitParam fwParam;
 	Framework::SampleInit(&fwParam);
-	fwParam.mode = Framework::Mode_Normal;
-	fwParam.surface_pool_size = SCE_KERNEL_32MiB;
-	fwParam.text_surface_pool_size = SCE_KERNEL_4MiB;
-	fwParam.graph_heap_size_on_main_memory = 0;
-	fwParam.graph_heap_size_on_video_memory = SCE_KERNEL_1MiB;
+	fwParam.mode = FM_NATIVE_PROFILE ? Framework::Mode_Application : Framework::Mode_Normal;
+	fwParam.surface_pool_size = FM_NATIVE_PROFILE ? SCE_KERNEL_16MiB : SCE_KERNEL_32MiB;
+	fwParam.text_surface_pool_size = SCE_KERNEL_2MiB;
+	fwParam.graph_heap_size_on_main_memory = SCE_KERNEL_1MiB;
+	fwParam.graph_heap_size_on_video_memory = 0;
 	fwParam.graphics_option = 7;
 
 	if (SCE_PAF_IS_DOLCE)
@@ -110,6 +110,7 @@ int main()
 	}
 
 	Framework *fw = new Framework(fwParam);
+	fm_proto_log("framework-created", fwParam.mode);
 	fw->LoadCommonResourceAsync();
 
 	SceAppUtilInitParam init;
@@ -117,6 +118,9 @@ int main()
 	sce_paf_memset(&init, 0, sizeof(SceAppUtilInitParam));
 	sce_paf_memset(&boot, 0, sizeof(SceAppUtilBootParam));
 	sceAppUtilInit(&init, &boot);
+	// Access to the native media directories requires their AppUtil mounts.
+	sceAppUtilMusicMount();
+	sceAppUtilPhotoMount();
 
 	sceSysmoduleLoadModule(SCE_SYSMODULE_FIBER);
 	sceSysmoduleLoadModuleInternal(SCE_SYSMODULE_INTERNAL_COMMON_GUI_DIALOG);
@@ -129,6 +133,9 @@ int main()
 	Plugin::LoadAsync(pluginParam);
 
 	fw->Run();
+	fm_proto_stop();
+	sceAppUtilPhotoUmount();
+	sceAppUtilMusicUmount();
 
 	sceKernelExitProcess(0);
 	return 0;

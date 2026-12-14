@@ -80,6 +80,7 @@ InfoMenu::InfoMenu(ui::Widget *parentRoot, Mode mode, const paf::string &path, c
 		memset(&info, 0, sizeof(info));
 		if ((entry->isDir ? readAppFolderInfo(path.c_str(), &info) : readVpkInfo(path.c_str(), &info)) >= 0)
 		{
+			m_installTitleId = info.titleid;
 			selfUpdate = mode == Mode_Install && !entry->isDir &&
 				strcmp(info.titleid, FM_BG_APP_TITLEID) == 0;
 			if (info.title[0])
@@ -278,6 +279,7 @@ InfoMenu::InfoMenu(ui::Widget *parentRoot, Mode mode, const paf::string &path, c
 	{
 		reinterpret_cast<InfoMenu *>(userdata)->Close(false);
 	}, this);
+	AnimateModal(m_root->FindChild(plane_panel_page_info));
 }
 
 InfoMenu::~InfoMenu()

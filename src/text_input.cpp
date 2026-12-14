@@ -7,8 +7,8 @@
 using namespace paf;
 
 TextInput::TextInput(ui::Widget *parentRoot, const wchar_t *title, const paf::wstring &initial, Callback cb, void *userdata,
-	bool editImmediately) :
-	m_parentRoot(parentRoot), m_cb(cb), m_userdata(userdata)
+	bool editImmediately, ResultCallback resultCallback) :
+	m_parentRoot(parentRoot), m_cb(cb), m_resultCb(resultCallback), m_userdata(userdata)
 {
 	Plugin::PageOpenParam openParam;
 	openParam.overwrite_draw_priority = 8;
@@ -63,14 +63,18 @@ void TextInput::Finish(bool accepted)
 	}
 
 	m_result = result;
+	m_accepted = accepted;
 	m_root->SetActivate(false);
 	DeferCall([](void *p)
 	{
 		TextInput *input = static_cast<TextInput *>(p);
 		Callback cb = input->m_cb;
+		ResultCallback resultCb=input->m_resultCb;
+		bool accepted=input->m_accepted;
 		void *userdata = input->m_userdata;
 		paf::wstring text = input->m_result;
 		delete input;
-		cb(text, userdata);
+		if(cb)cb(text, userdata);
+		if(resultCb)resultCb(text,accepted,userdata);
 	}, this);
 }

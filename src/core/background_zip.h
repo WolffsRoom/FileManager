@@ -48,6 +48,8 @@ typedef struct FmZipIo {
 // Bounded-memory ZIP/ZIP64 extraction. begin returns 0 for metadata already
 // validated/normalized by the app, 1 for a payload file, or a negative error.
 int fm_zip_extract(FmZipIo *io, uint32_t sfo_crc);
+/* Independent data-archive mode; never requires or skips VPK metadata. */
+int fm_zip_extract_data(FmZipIo *io);
 uint32_t fm_zip_crc32(uint32_t crc, const void *data, size_t size);
 #ifdef __cplusplus
 }

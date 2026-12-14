@@ -11,6 +11,8 @@ extern "C" {
 
 #define FM_PACKAGE_DIR FM_BG_PACKAGE_DIR
 #define FM_VPK_TITLE_MAX_BYTES 51
+int fm_install_is_finalizing(void);
+#define FM_INSTALL_SERVICE_OLD ((int)0xF0030003)
 
 /**
  * Installs a VPK as FMVita/VitaShell do: extract to FM_PACKAGE_DIR, write a fake

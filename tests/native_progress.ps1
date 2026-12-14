@@ -1,0 +1,5 @@
+$ErrorActionPreference='Stop'
+$root=Split-Path $PSScriptRoot -Parent;$out=Join-Path $root 'build/native-progress-check';New-Item -ItemType Directory -Force $out|Out-Null
+$s=[IO.File]::ReadAllText((Join-Path $root 'modules/bginstaller/native_progress.cpp'));$s=[regex]::Replace($s,'(?m)^#include[^\r\n]*[\r\n]+','');$f=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures/native_progress_mock.cpp'));[IO.File]::WriteAllText((Join-Path $out 'check.cpp'),$f.Replace('/* PRODUCTION */',$s))
+$vc='C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat';[IO.File]::WriteAllLines((Join-Path $out 'run.cmd'),@('@echo off',('call "'+$vc+'" >nul'),('cd /d "'+$out+'"'),'cl /nologo /EHsc /std:c++14 check.cpp /Fe:check.exe','if errorlevel 1 exit /b 1','check.exe','exit /b %errorlevel%'))
+& $env:ComSpec /d /c (Join-Path $out 'run.cmd');if($LASTEXITCODE){throw 'Native progress test failed'}

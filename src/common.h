@@ -9,6 +9,15 @@
 extern paf::Plugin *g_appPlugin;
 extern paf::job::JobQueue *g_jobQueue;
 
+inline void AnimateModal(paf::ui::Widget *panel)
+{
+	if(!panel)return;
+	// Preserve the resource's material colours; tinting the entire hierarchy
+	// also turns its native translucent frame into a bright white outline.
+	panel->Hide(paf::common::transition::Type_Reset);
+	panel->Show(paf::common::transition::Type_Popup1);
+}
+
 /**
  * Runs fn(obj) on the next frame instead of now. A page must never be closed from
  * inside one of its own widget callbacks: the widget that is running the callback

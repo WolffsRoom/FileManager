@@ -4,6 +4,8 @@
 #include <sdk_compat.h>
 #include <paf.h>
 #include "video_player.h"
+#include "core/gif.h"
+#include "core/preview_animation.h"
 
 /**
  * Full-screen preview of images and MP4 videos. L/R go to the previous and next
@@ -15,8 +17,9 @@ class PreviewMenu
 public:
 
 	typedef void (*ChangeCallback)(void *user);
+    typedef bool (*OriginCallback)(const paf::string &path,FmPreviewOrigin *origin,void *user);
 	PreviewMenu(paf::ui::Widget *parentRoot, const paf::vector<paf::string> &paths,
-		int32_t index, ChangeCallback onChanged = NULL, void *userdata = NULL);
+		int32_t index, ChangeCallback onChanged = NULL, void *userdata = NULL, const FmPreviewOrigin *origin = NULL,OriginCallback resolveOrigin = NULL);
 	~PreviewMenu();
 
 	/** Worker-thread side of loading an image. */
@@ -26,6 +29,7 @@ public:
 	/** Runs on the main thread, once per frame, while a video is open. */
 	void OnVideoFrame();
 	void OnGifFrame();
+	static void PrototypeTick();
 	void OnVideoSeek();
 	void OnThumbnail(int32_t delta);
 	void OnImageTouch();
@@ -44,6 +48,17 @@ public:
 
 private:
 	void Open(int32_t index);
+    void BeginOpenAnimation(float width,float height);
+    void UpdateOpenAnimation();
+    void CancelOpenAnimation();
+    void FinishClose();
+    void SetChromeVisible(bool visible);
+    void UpdateSlide();
+    bool m_closingAnimation=false;
+    bool m_hasBlur=false;
+    int m_slidePhase=0,m_slideDirection=1,m_slideTarget=0,m_slideViewMode=0;
+    uint64_t m_slideStarted=0;
+    float m_slideFromX=0,m_slideX=0;
 	void StopVideo();
 	void StopGif();
 	bool StartVideo(const char *path);
@@ -58,7 +73,19 @@ private:
 	bool m_filesChanged;
 	paf::ui::Scene *m_root;
 	paf::ui::Widget *m_background;
+    paf::ui::Widget *m_chrome=NULL,*m_blurPlane=NULL;
+    float m_modeScale=1,m_pinchMidX=0,m_pinchMidY=0;
+    bool m_touchWasZoom=false;
+    uint64_t m_imageTapAt=0;
 	paf::ui::Widget *m_plane;
+    FmPreviewOrigin m_openOrigin={0,-150,102,70};
+    OriginCallback m_resolveOrigin=NULL;
+    bool m_firstOpen=true;
+    uint64_t m_openStarted=0;
+    int m_openMode=0;
+    float m_openWidth=0,m_openHeight=0;
+    static const unsigned OpenBands=24;
+    paf::ui::Widget *m_openBands[OpenBands]={};
 	paf::ui::BusyIndicator *m_busy;
 	paf::ui::Text *m_title;
 	paf::ui::Text *m_error;
@@ -77,12 +104,14 @@ private:
 	volatile int32_t m_imageJobs;
 	volatile bool m_closePending;
 	int32_t m_jobId;
+    int32_t m_jobIndex=0;
 	paf::string m_jobPath;
 
 	VideoPlayer m_videoPlayer;
 	bool m_videoActive;
 	bool m_imageActive;
 	bool m_gifActive;
+    GifStream m_gifStream={};
 	int32_t m_gifIndex;
 	uint64_t m_gifTick;
 	paf::vector<paf::intrusive_ptr<paf::graph::Surface> > m_gifFrames;
@@ -117,6 +146,8 @@ private:
 	paf::string m_deletePath;
 	bool m_animateNextImage;
 	bool m_musicWasPlaying;
+	unsigned m_protoEpoch = 0;
+	bool m_protoReload = false;
 };
 
 #endif

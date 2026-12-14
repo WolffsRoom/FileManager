@@ -15,10 +15,13 @@
 #include <psp2/io/dirent.h>
 #include <psp2/sysmodule.h>
 #include <psp2/promoterutil.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/appmgr.h>
 
 #include "legacy/vitashell_error.h"
 #include "legacy/sha1.h"
 #include "core/install.h"
+#include "core/promote_stage.h"
 #include "core/background_zip.h"
 
 #define HEAD_BIN FM_PACKAGE_DIR "/sce_sys/package/head.bin"
@@ -285,27 +288,42 @@ static int makeHeadBin(char *titleid_out) {
   return fd < 0 ? fd : 0;
 }
 
+static volatile int s_finalizing;
+int fm_install_is_finalizing(void){return s_finalizing;}
+static int promoteStat(const char *path){SceIoStat stat;return sceIoGetstat(path,&stat);}
+static int promoteStart(const char *path){return scePromoterUtilityPromotePkgWithRif(path,0);}
+static void promotePause(void){sceKernelDelayThread(100000);}
 static int promoteApp(const char *path) {
+  fm_proto_log("install-promote-start",0);
   // ScePaf is already loaded by this application, which ScePromoterUtil needs.
   int res = sceSysmoduleLoadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
+  fm_proto_log("install-load-promoter",res);
   if (res < 0)
     return res;
   res = scePromoterUtilityInit();
+  fm_proto_log("install-init-promoter",res);
   if (res < 0) {
     sceSysmoduleUnloadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
     return res;
   }
-  int promote = scePromoterUtilityPromotePkgWithRif(path, 1);
-  scePromoterUtilityExit();
-  sceSysmoduleUnloadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
+  FmPromoteIo io={promoteStat,sceIoRename,promoteStart,scePromoterUtilityGetState,scePromoterUtilityGetResult,promotePause,fm_proto_log};
+  s_finalizing=1;
+  int promote=fm_promote_stage(path,&io);
+  fm_proto_log("install-promote-result",promote);
+  int exited=scePromoterUtilityExit();fm_proto_log("install-promoter-exit",exited);
+  int unloaded=sceSysmoduleUnloadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);fm_proto_log("install-promoter-unload",unloaded);
+  s_finalizing=0;
+  fm_memory_sample("after-promoter-cleanup");
   return promote;
 }
 
 static int appRegistered(const char *titleid) {
   int res = sceSysmoduleLoadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
+  fm_proto_log("install-load-promoter",res);
   if (res < 0)
     return res;
   res = scePromoterUtilityInit();
+  fm_proto_log("install-init-promoter",res);
   if (res < 0) {
     sceSysmoduleUnloadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
     return res;
@@ -340,12 +358,17 @@ int isAppFolder(const char *folder) {
   return folderTitleId(folder, NULL) >= 0;
 }
 
-static void makeParents(char *path) {
-  for (char *p = strchr(path, '/'); p; p = strchr(p + 1, '/')) {
-    *p = 0;
-    sceIoMkdir(path, 0777);
-    *p = '/';
+static int makeParents(char *path) {
+  for(char *p=strchr(path,'/');p;p=strchr(p+1,'/')) {
+    *p=0;
+    int result=sceIoMkdir(path,0777);
+    if(result<0 && (uint32_t)result!=0x80010011u) {
+      fm_proto_log("install-create-directory-failed",result);fm_proto_log(path,result);
+      *p='/';return result;
+    }
+    *p='/';
   }
+  return 0;
 }
 
 enum VpkPreviewMode { VpkPreview_Full, VpkPreview_Icon, VpkPreview_Metadata };
@@ -448,8 +471,10 @@ int readAppFolderInfo(const char *folder, VpkInfo *info) {
 
 int64_t archiveTotalSize(const char *path) {
   struct archive *a = archive_read_new();
-  archive_read_support_format_all(a);
-  archive_read_support_filter_all(a);
+  // VPKs are ZIP files on seekable local storage. Read their central directory
+  // instead of allowing a streaming reader to walk large compressed payloads.
+  archive_read_support_format_zip_seekable(a);
+  archive_read_support_filter_none(a);
   if (archive_read_open_filename(a, path, 64 * 1024) != ARCHIVE_OK) {
     archive_read_free(a);
     return VITASHELL_ERROR_INVALID_MAGIC;
@@ -464,14 +489,15 @@ int64_t archiveTotalSize(const char *path) {
 
 static int extract(const char *archive_path, const char *dest, FileProcessParam *param, int metadata, uint32_t *sfo_crc) {
   struct archive *a = archive_read_new();
-  archive_read_support_format_all(a);
-  archive_read_support_filter_all(a);
+  archive_read_support_format_zip_seekable(a);
+  archive_read_support_filter_none(a);
   if (archive_read_open_filename(a, archive_path, 64 * 1024) != ARCHIVE_OK) {
     archive_read_free(a);
     return VITASHELL_ERROR_INVALID_MAGIC;
   }
 
   void *buf = malloc(TRANSFER_SIZE);
+  if(!buf){archive_read_free(a);return VITASHELL_ERROR_NO_MEMORY;}
   int result = 1;
   uint64_t metadataBytes = 0;
   struct archive_entry *e;
@@ -483,29 +509,38 @@ static int extract(const char *archive_path, const char *dest, FileProcessParam 
       continue;
     if (metadata && (!fm_zip_prepared_metadata(name) || !strcmp(name, "sce_sys/package/head.bin"))) continue;
     if (metadata) {
+      unsigned depth=0;
+      for(const char *p=name;*p;++p) if(*p=='/' && ++depth>=64) { result=VITASHELL_ERROR_INVALID_MAGIC; break; }
+      if(result<0) break;
       int64_t size = archive_entry_size(e);
       if (size < 0 || (uint64_t)size > 64 * 1024 * 1024 - metadataBytes) { result = VITASHELL_ERROR_INVALID_MAGIC; break; }
       metadataBytes += size;
     }
     const int isSfo = sfo_crc && !strcmp(name, "sce_sys/param.sfo");
     if (isSfo) *sfo_crc = 0;
-    snprintf(out, sizeof(out), "%s/%s", dest, name);
+    int pathLength=snprintf(out,sizeof(out),"%s/%s",dest,name);
+    if(pathLength<0||pathLength>=(int)sizeof(out)){fm_proto_log("install-path-too-long",pathLength);result=VITASHELL_ERROR_INVALID_MAGIC;break;}
 
     if (archive_entry_filetype(e) == AE_IFDIR) {
-      makeParents(out);
-      sceIoMkdir(out, 0777);
+      int made=makeParents(out);
+      if(made>=0)made=sceIoMkdir(out,0777);
+      if(made<0&&(uint32_t)made!=0x80010011u){result=made;fm_proto_log("install-directory-member-failed",made);fm_proto_log(name,made);break;}
       continue;
     }
 
-    makeParents(out);
-    SceUID fd = sceIoOpen(out, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    result=makeParents(out);
+    if(result<0)break;
+    result=1;
+    SceUID fd = sceIoOpen(out, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (fd < 0) {
+      fm_proto_log("install-open-member-failed",fd);fm_proto_log(name,fd);
       result = fd;
       break;
     }
     for (;;) {
       la_ssize_t n = archive_read_data(a, buf, TRANSFER_SIZE);
       if (n < 0) {
+        fm_proto_log("install-read-member-failed",(int)n);fm_proto_log(name,archive_errno(a));
         result = VITASHELL_ERROR_INTERNAL;
         break;
       }
@@ -515,7 +550,7 @@ static int extract(const char *archive_path, const char *dest, FileProcessParam 
       la_ssize_t written = 0;
       while (written < n) {
         int w = sceIoWrite(fd, (const char *)buf + written, n - written);
-        if (w <= 0) { result = w < 0 ? w : VITASHELL_ERROR_INTERNAL; break; }
+        if (w <= 0) { fm_proto_log("install-write-member-failed",w);fm_proto_log(name,w);result = w < 0 ? w : VITASHELL_ERROR_INTERNAL; break; }
         written += w;
       }
       if (result <= 0) break;
@@ -530,7 +565,8 @@ static int extract(const char *archive_path, const char *dest, FileProcessParam 
         }
       }
     }
-    sceIoClose(fd);
+    int closed=sceIoClose(fd);
+    if(closed<0&&result>0){fm_proto_log("install-close-member-failed",closed);fm_proto_log(name,closed);result=closed;}
   }
 
   free(buf);
@@ -542,7 +578,9 @@ static int preparePackage(const char *vpk, FileProcessParam *param, char *titlei
   removePath(FM_PACKAGE_DIR, NULL);
   sceIoMkdir(FM_PACKAGE_DIR, 0777);
 
+  fm_proto_log("install-source",metadata);fm_proto_log(vpk,metadata);
   int res = extract(vpk, FM_PACKAGE_DIR, param, metadata, sfo_crc);
+  fm_proto_log("install-extract-result",res);
   if (res <= 0) {
     removePath(FM_PACKAGE_DIR, NULL);
     return res;
@@ -550,6 +588,7 @@ static int preparePackage(const char *vpk, FileProcessParam *param, char *titlei
 
   VpkAssetReport assets;
   res = normalizeExtractedVpkAssets(FM_PACKAGE_DIR, &assets);
+  fm_proto_log("install-normalize-assets",res);
   if (res < 0 || assets.invalid) {
     removePath(FM_PACKAGE_DIR, NULL);
     return VITASHELL_ERROR_INVALID_MAGIC;
@@ -564,6 +603,7 @@ static int preparePackage(const char *vpk, FileProcessParam *param, char *titlei
   }
 
   res = makeHeadBin(titleid);
+  fm_proto_log("install-head-result",res);
   if (res < 0) {
     removePath(FM_PACKAGE_DIR, NULL);
     return res;
@@ -619,6 +659,7 @@ int installAppFolder(const char *folder, FileProcessParam *param, char *titleid)
     return res;
   }
   res = makeHeadBin(titleid);
+  fm_proto_log("install-head-result",res);
   if (res < 0) {
     removePath(FM_PACKAGE_DIR, NULL);
     return res;

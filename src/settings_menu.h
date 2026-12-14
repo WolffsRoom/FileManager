@@ -37,7 +37,22 @@ public:
 		Level_ThemeColors,
 		Level_AutoMinimizeMusic,
 		Level_Mp3,
-		Level_MusicAnimation
+		Level_MusicAnimation,
+		Level_LiveAreaPlus,
+		Level_InterfaceMode,
+		Level_Background,
+		Level_BackgroundOpacity,
+		Level_BackgroundTransition,
+		Level_AssetTheme,
+		Level_AutoDim,
+		Level_MusicOrder,
+		Level_Gallery,
+		Level_MusicView,
+		Level_MusicCovers,
+        Level_PreviewAnimation,
+        Level_ImagePreviews,
+        Level_InstallPolicy,
+        Level_InstallDiagnostic
 	};
 
 	class ListViewCb : public paf::ui::listview::ItemFactory
@@ -103,9 +118,13 @@ private:
 	paf::ui::Widget *m_fontPreviewBody;
 	paf::ui::ProgressBarTouch *m_opacitySlider;
 	paf::ui::Text *m_opacityLabel;
+	uint32_t m_hintId = 0;
+	paf::intrusive_ptr<paf::graph::Surface> m_assetIcons[14];
+	paf::intrusive_ptr<paf::graph::Surface> m_activeIcon;
 	bool m_levelQueued;
 	Level m_queuedLevel;
 	int32_t m_pendingPower;
+	int32_t m_liveAreaAction = 0;
 	bool m_switchAnimating;
 	int32_t m_switchOldRow;
 	int32_t m_switchNewRow;

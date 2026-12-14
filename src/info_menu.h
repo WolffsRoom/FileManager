@@ -28,6 +28,7 @@ public:
 
 	InfoMenu(paf::ui::Widget *parentRoot, Mode mode, const paf::string &path, const fs::Entry *entry,
 		ResultCallback cb, void *userdata, const IconOrigin *origin = NULL, const char *installedName = NULL);
+	const paf::string &GetInstallTitleId() const { return m_installTitleId; }
 	void SetInstallTitleCallback(InstallTitleCallback callback) { m_installTitleCb = callback; }
 	~InfoMenu();
 	void SetArchiveBrowseCallback(ResultCallback callback) { m_archiveBrowse = callback; }
@@ -54,6 +55,7 @@ private:
 	bool m_editingTitle = false;
 	InstallTitleCallback m_installTitleCb = NULL;
 	paf::string m_displayTitle;
+	paf::string m_installTitleId;
 	paf::string m_customTitle;
 	uint64_t m_pictureStart = 0;
 	bool m_spinPicture = false;

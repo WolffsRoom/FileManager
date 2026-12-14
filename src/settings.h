@@ -8,6 +8,7 @@
 #define FM_BACKGROUND_PATH FM_DATA_DIR "/background.png"
 #define FM_BACKGROUNDS_DIR FM_DATA_DIR "/backgrounds"
 #define FM_CUSTOM_BACKGROUND_DIR FM_DATA_DIR "/background"
+#define FM_CUSTOM_ASSET_DIR FM_DATA_DIR "/themes/Custom"
 
 namespace settings {
 
@@ -20,6 +21,9 @@ namespace settings {
 
 	enum NavigationAnimation { Navigation_Simple, Navigation_Native, Navigation_Slider, Navigation_Count };
 
+	enum InterfaceMode { Interface_Normal, Interface_Reduced, Interface_Compact, Interface_Count };
+	enum BackgroundTransition { Background_Fade,Background_Slide,Background_Zoom,Background_Vertical,Background_ZoomOut,Background_Tilt,BackgroundTransition_Count };
+	enum PreviewAnimation { Preview_None, Preview_Fade, Preview_Scale, Preview_Genius, PreviewAnimation_Count };
 	struct Config
 	{
 		int32_t theme;
@@ -40,11 +44,24 @@ namespace settings {
 		int32_t solidTheme;
 		int32_t autoMinimizeMusic;
 		int32_t musicAnimation;    // MusicAnimation
+		int32_t interfaceMode;     // 100%, 80%, 60%
+		int32_t backgroundOpacity; // 0..100, independent of menu opacity
+		int32_t backgroundSlideshow;
+		int32_t backgroundTransition; // crossfade, slide, zoom
+		int32_t autoDimScreen;     // 30 s idle: installation shade / music Simple
+		int32_t musicOrder;       // FmMusicOrder, default no repetition
+		int32_t musicView; // 0 normal, 1 vinyl
+		int32_t galleryMode; // auto-grid only in image folders
+		int32_t showMusicCovers; // embedded artwork in file lists
+        int32_t previewAnimation; // PreviewAnimation
+        int32_t showImagePreviews; // optional image thumbnails in file lists
+        int32_t vpkLiveArea; // FmInstallRoutePolicy; default >=100 MiB
 	};
 
 	enum MusicAnimation { Music_Normal, Music_Genius, Music_Fade, MusicAnimation_Count };
 
 	float FileFontSize();
+	float InterfaceScale();
 	float PreviewOpacity();
 
 	void Load();
@@ -53,9 +70,20 @@ namespace settings {
 	void ApplyLanguage();
 	void Save();
 	Config &Get();
+	void RequestBackgroundFolder();
+	bool TakeBackgroundFolderRequest();
+	void RequestCustomAssetFolder();
+    bool TakeCustomAssetFolderRequest();
+    void RequestAssetTheme(int32_t index);
+	int32_t TakeAssetThemeRequest();
 }
 
 namespace theme {
+	uint32_t AssetCount();
+    bool IsCustomAsset(uint32_t index);
+    int EnsureCustomAssetFolder();
+	const char *AssetName(uint32_t index);
+	uint32_t AssetLabel(uint32_t index);
 
 	struct Info
 	{
@@ -74,6 +102,7 @@ namespace theme {
 	void ApplyBackground(paf::ui::Widget *plane);
 	/** Advances custom backgrounds and fades the next image in. */
 	void UpdateBackground(paf::ui::Widget *plane);
+	void ReloadBackgrounds();
 
 	const float *Accent();
 }

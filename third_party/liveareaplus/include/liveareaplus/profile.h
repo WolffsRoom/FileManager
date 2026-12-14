@@ -40,6 +40,15 @@ LpResult lp_profile_select(const char *, size_t, const char *, size_t,
 int lp_title_valid(const char *);
 int lp_https_valid(const char *);
 int lp_utf8_valid(const char *, size_t);
+LpResult lp_profile_serialize_override(const LpProfile *, char *, size_t,
+                                       size_t *);
+LpResult lp_profile_set_search_override(const char *, size_t,
+                                        const LpIdentity *, const LpProfile *,
+                                        const char *, char *, size_t, size_t *);
+LpResult lp_profile_override_read(const LpIdentity *, const LpProfile *base,
+                                  const LpProfile *previous,
+                                  LpResult read_result, const char *, size_t,
+                                  LpProfile *);
 #ifdef __cplusplus
 }
 #endif

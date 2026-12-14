@@ -18,6 +18,8 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/threadmgr.h>
 #include <string.h>
+#include <stdint.h>
+#include <math.h>
 
 //#include "tremor/ivorbiscodec.h" //libtremor
 //#include "tremor/ivorbisfile.h"  //libtremor
@@ -47,7 +49,7 @@ static long OGG_suspendIsPlaying = 0;
 int OGG_defaultCPUClock = 50;
 static short OGG_mixBuffer[VITA_NUM_AUDIO_SAMPLES * 2 * 2]__attribute__ ((aligned(64)));
 static unsigned long OGG_tempmixleft = 0;
-static double OGG_newFilePos = -1;
+static int32_t OGG_newFilePos = -1;
 static int OGG_tagRead = 0;
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -59,12 +61,19 @@ static void oggDecodeThread(void *_buf2, unsigned int numSamples, void *pdata){
     //static unsigned long OGG_tempmixleft = 0;
     int current_section;
 
+    memset(_buf,0,numSamples*4);
+    int32_t request=__atomic_exchange_n(&OGG_newFilePos,-1,__ATOMIC_ACQ_REL);
+    if(request>=0){
+        if(ov_raw_seek(&OGG_VorbisFile,request)<0){OGG_eos=1;return;}
+        if(OGG_eos)OGG_isPlaying=1;
+        OGG_tempmixleft=0;OGG_eos=0;
+    }
     if (OGG_isPlaying) {    // Playing , so mix up a buffer
         outputInProgress = 1;
         while (OGG_tempmixleft < numSamples) {    //  Not enough in buffer, so we must mix more
             unsigned long bytesRequired = (numSamples - OGG_tempmixleft) * 4;    // 2channels, 16bit = 4 bytes per sample
-            //unsigned long ret = ov_read(&OGG_VorbisFile, (char *) &OGG_mixBuffer[OGG_tempmixleft * 2], bytesRequired, &current_section); //libtremor
-            unsigned long ret = ov_read(&OGG_VorbisFile, (char *) &OGG_mixBuffer[OGG_tempmixleft * 2], bytesRequired, 0, 2, 1, &current_section); //ogg-vorbis
+            //long ret = ov_read(&OGG_VorbisFile, (char *) &OGG_mixBuffer[OGG_tempmixleft * 2], bytesRequired, &current_section); //libtremor
+            long ret = ov_read(&OGG_VorbisFile, (char *) &OGG_mixBuffer[OGG_tempmixleft * 2], bytesRequired, 0, 2, 1, &current_section); //ogg-vorbis
             if (!ret) {    //EOF
                 OGG_isPlaying = 0;
                 OGG_eos = 1;
@@ -82,12 +91,6 @@ static void oggDecodeThread(void *_buf2, unsigned int numSamples, void *pdata){
         }
         OGG_info.instantBitrate = ov_bitrate_instant(&OGG_VorbisFile);
         OGG_milliSeconds = ov_time_tell(&OGG_VorbisFile);
-
-        if (OGG_newFilePos >= 0)
-        {
-            ov_raw_seek(&OGG_VorbisFile, (ogg_int64_t)OGG_newFilePos);
-            OGG_newFilePos = -1;
-        }
 
         //Check for playing speed:
         if (OGG_playingSpeed){
@@ -544,5 +547,7 @@ double OGG_getFilePosition()
 
 void OGG_setFilePosition(double position)
 {
-    OGG_newFilePos = position;
+    if(!isfinite(position)||position<0)return;
+    if(position>INT32_MAX)position=INT32_MAX;
+    __atomic_store_n(&OGG_newFilePos,(int32_t)position,__ATOMIC_RELEASE);
 }

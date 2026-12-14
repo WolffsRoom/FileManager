@@ -24,6 +24,9 @@ uint64_t archiveIndexSize(const ArchiveIndex *index, const char *const *members,
 
 /** Creates a standard Deflate ZIP. RAR creation is intentionally unsupported. */
 int archiveCreateZip(const char *zipPath, const char **sources, int sourceCount, FileProcessParam *param);
+enum FmArchiveFormat { FM_ARCHIVE_ZIP, FM_ARCHIVE_7Z, FM_ARCHIVE_VPK };
+int archiveCreateFormat(const char *path,const char **sources,int count,int format,FileProcessParam *param);
+int archiveCreateThemeVpk(const char *path,const char *appRoot,const char *themeRoot,FileProcessParam *param);
 
 #ifdef __cplusplus
 }

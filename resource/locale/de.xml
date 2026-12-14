@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <stringset>
-  <string src="File Manager" id="msg_app_title" />
+  <string id="msg_delete_recovery" src="Deletion could not finish and remaining items could not all be returned to their original folder. Remaining content was preserved at:" />
+<string id="msg_image_previews" src="Show image previews" />
+<string id="msg_hint_image_previews" src="Show thumbnails instead of image icons in file lists. Loads asynchronously with up to 32 cached thumbnails." />
+<string id="msg_asset_custom" src="Custom" />
+<string id="msg_custom_assets_folder" src="Open Custom folder" />
+<string id="msg_custom_assets_invalid" src="Check icon0.png (128x128), bg0.png (840x500), pic0.png (960x544) and startup.png (280x158) in the Custom folder." />
+<string id="msg_gallery_as_list" src="List" />
+<string id="msg_gallery_as_grid" src="Gallery" />
+<string src="File Manager" id="msg_app_title" />
   <string src="Keine Ergebnisse gefunden" id="msg_empty_folder" />
   <string src="Memory Card" id="msg_dev_ux0" />
   <string src="System Memory" id="msg_dev_ur0" />
@@ -15,6 +23,7 @@
   <string src="Kopieren" id="msg_opt_copy" />
   <string src="Verschieben" id="msg_opt_move" />
   <string src="Einf&#xFC;gen" id="msg_opt_paste" />
+  <string src="Abbrechen" id="msg_cancel_clipboard" />
   <string src="L&#xF6;schen" id="msg_opt_delete" />
   <string src="Umbenennen" id="msg_opt_rename" />
   <string src="Neuer Ordner" id="msg_opt_new_folder" />
@@ -110,11 +119,12 @@
   <string src="Keep both" id="msg_keep_both" />
   <string src="M&#xF6;chtest du dieses Paket installieren?" id="msg_install_confirm" />
   <string src="Installiere..." id="msg_installing" />
+  <string src="Installation wird abgeschlossen..." id="msg_install_finalizing" />
   <string src="In LiveArea installieren" id="msg_bg_install_title" />
   <string src="Dieses VPK ist größer als 100 MB. Vorbereiten und zur LiveArea-Warteschlange hinzufügen? File Manager bleibt nutzbar." id="msg_bg_install_question" />
   <string src="LiveArea" id="msg_bg_install_button" />
   <string src="Jetzt installieren" id="msg_bg_install_now" />
-  <string src="VPK zur LiveArea-Warteschlange hinzugefügt. Sie können weiter navigieren. Die Installation endet nach dem Schließen von File Manager und der Rückkehr zur LiveArea." id="msg_bg_install_queued" />
+  <string src="Installation queued." id="msg_bg_install_queued" />
   <string src="Die Hintergrundinstallation ist abgeschlossen. Die Anwendung ist jetzt auf dem Home-Bildschirm." id="msg_bg_install_done" />
   <string src="Installed (%s). It is now on the home screen." id="msg_install_done" />
   <string src="Themes" id="msg_set_themes" />
@@ -170,7 +180,6 @@
   <string src="Der Code ist zu lang oder enthält nicht unterstützte Daten." id="msg_qr_invalid" />
   <string src="The rear camera could not be opened." id="msg_qr_camera_error" />
   <string src="QR Code Result" id="msg_qr_result" />
-  <string src="Open this QR link?" id="msg_qr_open_title" />
   <string src="Checking link..." id="msg_qr_checking" />
   <string src="Download this file?" id="msg_qr_download_title" />
   <string src="Downloading file..." id="msg_qr_downloading" />
@@ -250,7 +259,7 @@
   <string src="1,5x" id="msg_video_speed_15" />
   <string src="2x" id="msg_video_speed_2" />
   <string src="Wellenform" id="msg_music_waveform" />
-  <string src="Simple" id="msg_music_screen_off" />
+  <string src="Bildschirmschoner" id="msg_music_screen_off" />
   <string src="Oberfläche und Elemente anpassen" id="msg_interface_desc" />
   <string src="Steuerung ansehen" id="msg_commands_desc" />
   <string src="Music exported successfully." id="msg_music_export_done" />
@@ -329,4 +338,142 @@
   <string src="Install the older version? File Manager will close." id="msg_self_older_question" />
   <string src="Reinstall" id="msg_self_reinstall" />
   <string src="Update pending. Check the task in LiveArea." id="msg_self_pending" />
+  <string src="LiveAreaPlus" id="msg_liveareaplus" />
+  <string src="Downloads und LiveArea-Integration" id="msg_lp_description" />
+  <string src="Plugin-Status" id="msg_lp_status" />
+  <string src="Plugin installieren / aktualisieren" id="msg_lp_install" />
+  <string src="App-Suche konfigurieren" id="msg_lp_configure" />
+  <string src="Oberflächenmodus" id="msg_set_interface_mode" />
+  <string src="Normal" id="msg_interface_normal" />
+  <string src="Reduziert" id="msg_interface_reduced" />
+  <string src="Kompakt" id="msg_interface_compact" />
+  <string src="Installation wird vorbereitet..." id="msg_bg_processing" />
+  <string src="The background installer could not start. No new installation was queued. Restart the Vita and try again." id="msg_bg_restart_required" />
+  <string src="File in use by the installer. Wait for preparation to finish." id="msg_bg_source_busy" />
+  <string src="Black" id="msg_asset_black" />
+  <string src="Blue" id="msg_asset_blue" />
+  <string src="Gold" id="msg_asset_gold" />
+  <string src="Green" id="msg_asset_green" />
+  <string src="Lavender" id="msg_asset_lavender" />
+  <string src="Navy" id="msg_asset_navy" />
+  <string src="Orange" id="msg_asset_orange" />
+  <string src="Red" id="msg_asset_red" />
+  <string src="Teal" id="msg_asset_teal" />
+  <string src="Icon/LiveArea colour" id="msg_asset_theme" />
+  <string src="Creates a VPK with the selected assets, then asks to reinstall File Manager." id="msg_asset_theme_hint" />
+  <string src="White" id="msg_asset_white" />
+  <string src="Configure background" id="msg_background_config" />
+  <string src="Enable custom background" id="msg_background_enable" />
+  <string src="Use background.png or background1.png, background2.png... in data/FileManager/background." id="msg_background_hint" />
+  <string src="Configure images" id="msg_background_images" />
+  <string src="Background image opacity" id="msg_background_opacity" />
+  <string src="Reload images" id="msg_background_reload" />
+  <string src="Enable image slideshow" id="msg_background_slideshow" />
+  <string src="Transition type" id="msg_background_transition" />
+  <string src="Bubble cache is limited to 128 images and 8 MB." id="msg_cache_hint" />
+  <string src="7z" id="msg_format_7z" />
+  <string src="VPK" id="msg_format_vpk" />
+  <string src="ZIP" id="msg_format_zip" />
+  <string src="Choose an option to configure. Changes are saved automatically." id="msg_settings_hint" />
+  <string src="Fade-out" id="msg_transition_fade" />
+  <string src="Slide" id="msg_transition_slide" />
+  <string src="Smooth zoom" id="msg_transition_zoom" />
+  <string src="Select one app folder containing eboot.bin and sce_sys/param.sfo." id="msg_vpk_folder_required" />
+  <string src="Shows the 15 most recently accessed files and folders on Home." id="msg_hint_recent" />
+  <string src="Automatically mounts protected application data while browsing." id="msg_hint_decrypt" />
+  <string src="Choose the effect when minimizing and reopening the player cover." id="msg_hint_music_animation" />
+  <string src="Keeps the player minimized when going back while music is playing." id="msg_hint_minimize" />
+  <string src="Scales text, icons and rows to show more files." id="msg_hint_density" />
+  <string src="Choose the animation when entering and leaving folders." id="msg_hint_navigation" />
+  <string src="Mounts and unmounts secondary volumes that are not in use." id="msg_hint_volumes" />
+  <string src="Controls background visibility through menus and previews." id="msg_hint_menu_opacity" />
+  <string src="Shows type, modification date and time below file names." id="msg_hint_details" />
+  <string src="Sets the SELECT action and the device used for USB." id="msg_hint_select" />
+  <string src="Gentle turn" id="msg_transition_tilt" />
+  <string src="Vertical slide" id="msg_transition_vertical" />
+  <string src="Zoom out" id="msg_transition_zoom_out" />
+  <string src="Help" id="msg_help" />
+  <string src="Open" id="msg_open" />
+  <string src="File Transfer Protocol" id="msg_ftp_modal_title" />
+  <string src="Compressing 7z..." id="msg_compressing_7z" />
+  <string src="Compressing VPK..." id="msg_compressing_vpk" />
+  <string src="Batch Installation" id="msg_install_batch" />
+  <string src="Bildschirm automatisch abdunkeln?" id="msg_set_auto_dim" />
+  <string src="Nein" id="msg_auto_dim_no" />
+  <string src="Ja" id="msg_auto_dim_yes" />
+  <string src="Nach 30 Sekunden ohne Eingabe wird die Installation abgedunkelt oder Simple bei Musik aktiviert. Berührung oder Steuerung weckt den Bildschirm." id="msg_hint_auto_dim" />
+  <string src="Bearbeiten" id="msg_edit_audio_tags" />
+  <string src="Titel" id="msg_tags_title" />
+  <string src="Interpret" id="msg_tags_artist" />
+  <string src="Album" id="msg_tags_album" />
+  <string src="Genre" id="msg_tags_genre" />
+  <string src="Jahr" id="msg_tags_year" />
+  <string src="Titelnummer" id="msg_tags_track" />
+  <string src="Kommentar" id="msg_tags_comment" />
+  <string src="Speichern" id="msg_tags_save" />
+  <string src="(leer)" id="msg_tags_empty" />
+  <string src="Metadaten dieser Datei konnten nicht gelesen werden." id="msg_tags_read_error" />
+  <string src="Text zu lang oder ungültige Zahl." id="msg_tags_invalid" />
+  <string src="Wiedergabe dieser Datei pausieren und den Player vor dem Speichern schließen." id="msg_tags_playing" />
+  <string src="Metadaten werden gespeichert..." id="msg_tags_saving" />
+  <string src="Metadaten gespeichert." id="msg_tags_saved" />
+  <string src="Speichern abgebrochen." id="msg_tags_cancelled" />
+  <string src="Speichern fehlgeschlagen. Freien Speicher und Schreibrechte prüfen." id="msg_tags_save_error" />
+  <string src="Konflikt: Datei geändert oder temporäre Datei/Sicherung vorhanden. .fm-tags.tmp und .fm-tags.bak prüfen." id="msg_tags_recovery" />
+  <string src="Wiedergabe" id="msg_music_order" />
+  <string src="Normal" id="msg_music_order_none" />
+  <string src="1x" id="msg_music_order_one" />
+  <string src="2x" id="msg_music_order_all" />
+  <string src="Zufällig" id="msg_music_order_shuffle" />
+
+  <string src="Galerie-Modus" id="msg_gallery_mode" />
+  <string src="Vorschauanimation" id="msg_preview_animation" />
+  <string src="Keine Animation" id="msg_preview_anim_none" />
+  <string src="Skalieren" id="msg_preview_anim_scale" />
+  <string src="Wähle, wie das Bild aus der Liste in die Vorschau wechselt." id="msg_hint_preview_animation" />
+  <string src="Zusammenführen" id="msg_merge_cover" />
+  <string src="Cover wird gespeichert…" id="msg_merging_cover" />
+  <string src="Cover für %u MP3 gespeichert." id="msg_merge_done" />
+  <string src="Cover für %u MP3 fehlgeschlagen." id="msg_merge_failed" />
+
+  <string src="Player-Ansicht" id="msg_music_view" />
+  <string src="Cover" id="msg_music_view_normal" />
+  <string src="Vinyl" id="msg_music_vinyl" />
+  <string src="Eine andere App ist geöffnet oder ihr Status ist unbekannt. Spiel vor der Installation schließen. LiveArea wartet auf das Schließen." id="msg_install_close_game" />
+  <string src="Laufende Apps konnten nicht geprüft werden. Installation nicht gestartet. Bitte Protokoll prüfen." id="msg_install_check_unavailable" />
+  <string src="Musikcover anzeigen" id="msg_music_covers" />
+  <string src="File Manager und der geladene Dienst haben unterschiedliche Versionen. Aktuelles VPK installieren und Vita neu starten." id="msg_install_service_old" />
+  <string id="msg_vpk_livearea" src="Install VPK in LiveArea" />
+  <string id="msg_vpk_livearea_large" src="Only from 100 MB (Default)" />
+  <string id="msg_vpk_livearea_all" src="Any VPK" />
+  <string id="msg_install_diagnostic" src="Installation diagnostics" />
+  <string id="msg_install_diag_desc" src="Check module and installation queue" />
+  <string id="msg_install_diag_service" src="Check module" />
+  <string id="msg_install_diag_queue" src="View installation queue" />
+  <string id="msg_hint_install_route" src="Choose which VPKs use background installation. File Manager self-updates always use LiveArea." />
+  <string id="msg_hint_install_diagnostic" src="Tests do not install VPKs or change plugins. Check module requests a fresh service response; the file alone does not prove it is working." />
+  <string id="msg_install_diag_file" src="Module file" />
+  <string id="msg_install_diag_reply" src="Fresh service response" />
+  <string id="msg_install_diag_ok" src="Compatible and responding" />
+  <string id="msg_install_diag_unavailable" src="Unavailable" />
+  <string id="msg_install_diag_code" src="Code" />
+  <string id="msg_install_diag_preparing" src="Preparing" />
+  <string id="msg_install_diag_queued" src="Queued" />
+  <string id="msg_install_diag_installing" src="Installing" />
+  <string id="msg_install_diag_done" src="Completed" />
+  <string id="msg_install_diag_failed" src="Failed" />
+  <string id="msg_install_diag_invalid" src="Invalid records" />
+  <string id="msg_install_diag_empty" src="Queue empty" />
+  <string id="msg_install_diag_read_error" src="Could not read queue" />
+  <string id="msg_install_diag_lp_absent" src="LiveAreaPlus did not respond. The local installer can work independently." />
+  <string id="msg_install_diag_version" src="Active version" />
+  <string id="msg_install_diag_updater" src="Native updater" />
+  <string id="msg_install_diag_available" src="Available" />
+  <string id="msg_install_diag_not_ready" src="Unavailable in this build" />
+  <string id="msg_install_diag_log" src="Log saved to ux0:data/FileManager/install-diagnostic.log" />
+  <string id="msg_install_diag_limit" src="Read limit reached" />
+  <string id="msg_install_queue_sent" src="Sent to LiveArea: %u" />
+  <string id="msg_install_diag_start_error" src="Installation was not started. Code: %08X" />
+  <string id="msg_install_diag_configured" src="Configured, awaiting validation" />
+  <string id="msg_install_queue_busy" src="A LiveArea installation is in progress. Wait for it to finish before preparing another VPK. Use Install All to send a batch." />
 </stringset>

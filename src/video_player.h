@@ -16,6 +16,7 @@ public:
 	int SetSpeed(int32_t percent);
 	int32_t Speed() const { return m_speed; }
 	bool Failed() const { return m_failed; }
+	static void PrototypeBackground(bool hidden);
 private:
 	bool OpenDecoder(); void CloseDecoder(); void RefreshStreams(); void StartAudio(); void StopAudio(); void Log(const char *format, ...);
 	static void *Alloc(void *, uint32_t, uint32_t); static void Free(void *, void *);
@@ -23,6 +24,8 @@ private:
 	static int AudioThread(SceSize, void *);
 	paf::string m_path; SceAvPlayerHandle m_player; uint64_t m_startedUs, m_duration;
 	uint64_t m_frameTime = 0;
+	uint64_t m_protoHiddenAt = 0;
+	bool m_protoPaused = false;
 	bool m_haveFrame, m_paused, m_failed; int32_t m_speed; bool m_started;
 	paf::intrusive_ptr<paf::graph::Surface> m_frame;
 	uint32_t *m_rgba; uint32_t m_rgbaWidth, m_rgbaHeight;

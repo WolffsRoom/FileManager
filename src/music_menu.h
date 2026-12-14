@@ -47,7 +47,28 @@ private:
 	void AnimateGeniusBands(float collapse);
 	void ApplySimpleLayout(float amount);
 	void UpdateSimpleLayout();
+	void UpdateAutoSimple();
 	void UpdateWaveform();
+	void UpdateVinyl();
+	void RestartVinyl();
+	void SetVinylVisible(bool visible);
+    void EnsureVinyl();
+    void DestroyVinyl(bool dropArtwork=false);
+    void SetGeniusVisible(bool visible);
+	paf::ui::Widget *m_vinyl=NULL,*m_vinylLabel=NULL,*m_vinylHolder=NULL;
+    float m_vinylTap=1,m_vinylTapFrom=1,m_vinylTapTo=1;
+    uint64_t m_vinylTapStart=0;
+	bool m_vinylEnabled=false,m_vinylTouch=false,m_genieVinyl=false;
+	float m_vinylReveal=0,m_vinylFrom=0;
+	uint64_t m_vinylRevealStart=0,m_scrubTick=0;
+	int m_trackPass=0;
+	double m_pendingSeek=0;uint64_t m_seekDue=0;
+	paf::intrusive_ptr<paf::graph::Surface> m_vinylSurface;
+	uint64_t m_vinylStarted=0,m_vinylTick=0,m_vinylPressedAt=0;
+	int m_vinylTouchId=-1;
+	float m_vinylAngle=0,m_vinylLastAngle=0,m_vinylDrag=0,m_vinylTravel=0;
+	float m_scrubRate=0;
+	double m_vinylSeekStart=0;
 	void UpdateSeekPreview(float percent);
 	int32_t ExportCurrent(bool notify);
 
@@ -67,7 +88,7 @@ private:
 	paf::ui::Widget *m_elapsed;
 	paf::ui::Widget *m_total;
 	paf::ui::ProgressBarTouch *m_seekSlider;
-	static const int32_t WaveBars = 40;
+	static const int32_t WaveBars = 80;
 	paf::ui::Widget *m_waveform;
 	paf::ui::Widget *m_waveBars[WaveBars];
 	float m_waveLevels[WaveBars];
@@ -81,6 +102,7 @@ private:
 	int32_t m_index;
 	long m_seconds;
 	uint32_t m_frame;
+	unsigned m_lifecycleEpoch = ~0u;
 	bool m_playing;
 	bool m_closing;
 	bool m_seekChanging;
@@ -91,6 +113,10 @@ private:
 	bool m_waveformVisible;
 	bool m_hasCover;
 	bool m_screenOff;
+	bool m_autoSimple = false;
+	bool m_simpleWakeArmed = false;
+	bool m_optionsOpen = false;
+	uint64_t m_simpleIdle = 0;
 	uint64_t m_simpleStarted = 0;
 	float m_simpleAmount = 0.0f;
 	float m_simpleFrom = 0.0f;

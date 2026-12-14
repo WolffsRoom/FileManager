@@ -215,6 +215,10 @@ static int writeIndexed(const char *path, const DecodedPng *decoded)
 	int result = -1;
 	if (!png || !info || setjmp(png_jmpbuf(png))) goto done;
 	png_set_write_fn(png, &fd, writePng, flushPng);
+	// Staging is short-lived. Prefer fast lossless compression over spending
+	// the Vita CPU searching for smaller PNGs before background handoff.
+	png_set_compression_level(png, 1);
+	png_set_filter(png, PNG_FILTER_TYPE_BASE, PNG_FILTER_NONE);
 	png_set_IHDR(png, info, decoded->width, decoded->height, 8, PNG_COLOR_TYPE_PALETTE,
 		PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
 	png_color palette[256];
@@ -328,4 +332,24 @@ int normalizeExtractedVpkAssets(const char *root, VpkAssetReport *report)
 	snprintf(icon, sizeof(icon), "%s/sce_sys/pic0.png", root);
 	if (sceIoGetstat(icon, &stat) >= 0 && normalizeOne(root, "sce_sys/pic0.png", report) < 0) return -1;
 	return normalizeDirectory(root, "sce_sys/livearea/contents", report);
+}
+
+#include "core/theme_asset_map.h"
+int prepareCustomThemeAssets(const char *source,const char *stage,VpkAssetReport *report,FileProcessParam *param){
+ if(!source||!stage||!report||!strcmp(source,stage))return -1;
+ memset(report,0,sizeof(*report));
+ const char*names[]={"icon0.png","bg0.png","pic0.png","startup.png"};
+ for(unsigned i=0;i<4;++i){
+  if(param&&param->cancelHandler&&param->cancelHandler())return 0;
+  char input[MAX_PATH_LENGTH],output[MAX_PATH_LENGTH];
+  if(snprintf(input,sizeof(input),"%s/%s",source,names[i])>=(int)sizeof(input)||snprintf(output,sizeof(output),"%s/%s",stage,names[i])>=(int)sizeof(output))return -1;
+  SceIoStat st={0};if(sceIoGetstat(output,&st)>=0){reportInvalid(report,names[i]);return -1;}
+  void*data=NULL;size_t size=0;DecodedPng decoded={0};
+  int ok=readFile(input,&data,&size)>=0&&decodePng(data,size,&decoded)>=0&&fm_custom_asset_size(names[i],decoded.width,decoded.height);
+  free(data);free(decoded.pixels);
+  if(!ok){reportInvalid(report,names[i]);return -1;}
+  int result=copyFile(input,output,param);if(result<=0)return result;
+  if(normalizeOne(stage,names[i],report)<0)return -1;
+ }
+ return 1;
 }

@@ -52,7 +52,8 @@ FtpMenu::FtpMenu(ui::Widget *parentRoot, CloseCallback cb, void *userdata) :
 	m_root = g_appPlugin->PageOpen(page_ftp, openParam);
 	m_parentRoot->SetActivate(false);
 
-	SetText(m_root->FindChild(text_title_page_ftp), g_appPlugin->GetString(msg_ftp_server));
+	SetText(m_root->FindChild(text_title_page_ftp), g_appPlugin->GetString(msg_ftp_modal_title));
+	AnimateModal(m_root->FindChild(plane_panel_page_ftp));
 	m_address = m_root->FindChild(text_address_page_ftp);
 	m_connection = m_root->FindChild(text_connection_page_ftp);
 	m_root->FindChild(button_client_page_ftp)->AddEventCallback(ui::Button::CB_BTN_DECIDE,
@@ -128,6 +129,8 @@ void FtpMenu::Close(bool stop)
 
 void FtpMenu::Update()
 {
+	FM_PROTO_GUARD;
+	if (!fm_proto_foreground()) return;
 	// Text layout is not free: refresh a few times per second, and only on change.
 	if (m_frame++ % 10 != 0)
 	{

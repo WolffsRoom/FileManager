@@ -6,14 +6,17 @@
 #include <new>
 #include <psp2/camera.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #include <quirc.h>
 
 #include "common.h"
 #include "qr_menu.h"
+#include "core/qr_preprocess.h"
 
 using namespace paf;
 
 namespace {
+	QrMenu *s_liveQr = NULL;
 	const int kWidth = 640;
 	const int kHeight = 360;
 	const int kPayloadLimit = 2047;
@@ -46,6 +49,8 @@ QrMenu::QrMenu(ui::Widget *parentRoot, ResultCallback cb, void *userdata) :
 	m_nextFrame(0), m_finishAt(0), m_frame(0), m_cameraOpen(false), m_streaming(false),
 	m_taskRegistered(false), m_closing(false), m_cb(cb), m_userdata(userdata)
 {
+	FM_PROTO_GUARD;
+	s_liveQr=this;
 	Plugin::PageOpenParam param;
 	param.graphics_flag = 0x80;
 	param.overwrite_draw_priority = 8;
@@ -74,11 +79,17 @@ QrMenu::QrMenu(ui::Widget *parentRoot, ResultCallback cb, void *userdata) :
 		static_cast<QrMenu *>(userdata)->Close();
 	}, this);
 
+	if(!fm_memory_can_load(kWidth*kHeight*4u)){
+        m_status->SetString(g_appPlugin->GetString(msg_preview_error));return;
+    }
+    m_gray=(uint8_t *)malloc(kWidth*kHeight);
+    m_scratch=(uint8_t *)malloc(kWidth*kHeight);
+    m_integral=(uint32_t *)malloc((kWidth+1)*(kHeight+1)*sizeof(uint32_t));
 	m_pixels = (uint32_t *)memalign(64, kWidth * kHeight * 4);
 	m_decoder = quirc_new();
 	m_code = (quirc_code *)calloc(1, sizeof(quirc_code));
 	m_data = (quirc_data *)calloc(1, sizeof(quirc_data));
-	if (!m_pixels || !m_decoder || !m_code || !m_data || quirc_resize(m_decoder, kWidth, kHeight) < 0)
+	if (!m_gray || !m_scratch || !m_integral || !m_pixels || !m_decoder || !m_code || !m_data || quirc_resize(m_decoder, kWidth, kHeight) < 0)
 	{
 		m_status->SetString(g_appPlugin->GetString(msg_qr_camera_error));
 		return;
@@ -116,6 +127,7 @@ QrMenu::QrMenu(ui::Widget *parentRoot, ResultCallback cb, void *userdata) :
 		return;
 	}
 	m_streaming = true;
+    if(!StartWorker()){StopCamera();m_status->SetString(g_appPlugin->GetString(msg_qr_camera_error));return;}
 	m_cameraPlane->SetTexture(m_surface, 0, 0);
 	common::MainThreadCallList::Register(QrTask, this);
 	m_taskRegistered = true;
@@ -123,6 +135,10 @@ QrMenu::QrMenu(ui::Widget *parentRoot, ResultCallback cb, void *userdata) :
 
 QrMenu::~QrMenu()
 {
+	FM_PROTO_GUARD;
+	if(s_liveQr==this)s_liveQr=NULL;
+	StopWorker();
+	free(m_gray);free(m_scratch);free(m_integral);
 	if (m_taskRegistered) common::MainThreadCallList::Unregister(QrTask, this);
 	StopCamera();
 	if (m_decoder) quirc_destroy(m_decoder);
@@ -147,64 +163,136 @@ void QrMenu::StopCamera()
 
 void QrMenu::Update()
 {
-	if (m_closing) return;
-	const uint64_t now = sceKernelGetProcessTimeWide();
-	if (m_finishAt)
-	{
-		if (now >= m_finishAt) Finish();
-		return;
-	}
-	if (!m_streaming || now < m_nextFrame) return;
-	m_nextFrame = now + kFrameInterval;
-	if (sceCameraRead(SCE_CAMERA_DEVICE_BACK, &m_read) < 0) return;
-	m_surface->Copy(0, m_pixels, ImageOrder_Linear, kWidth * 4, 0);
-	if (++m_frame % 6) return;
+    FM_PROTO_GUARD;
+    if(m_closing || !fm_proto_foreground())return;
+    uint64_t now=sceKernelGetProcessTimeWide();
+    if(m_finishAt){if(now>=m_finishAt)Finish();return;}
+    if(m_decodeMutex>=0){
+        bool found=false,invalid=false;
+        sceKernelLockMutex(m_decodeMutex,1,NULL);
+        if(m_frameState==Frame_Result){
+            if(m_decodeEpoch==fm_proto_epoch()){
+                if(m_payloadLength>0){m_result=paf::string(m_payload,m_payloadLength);found=true;}
+                else invalid=m_payloadLength<0;
+            }
+            m_frameState=Frame_Empty;
+        }
+        sceKernelUnlockMutex(m_decodeMutex,1);
+        if(invalid)m_status->SetString(g_appPlugin->GetString(msg_qr_invalid));
+        if(found){
+            for(ui::Widget *guide:m_guides)guide->SetColor(0.40f,1.0f,0.56f,1.0f);
+            m_status->SetString(g_appPlugin->GetString(msg_qr_detected));
+            m_finishAt=now+kConfirmationDuration;StopCamera();return;
+        }
+    }
+    if(!m_streaming || now<m_nextFrame)return;
+    m_nextFrame=now+kFrameInterval;
+    if(sceCameraRead(SCE_CAMERA_DEVICE_BACK,&m_read)<0)return;
+    m_surface->Copy(0,m_pixels,ImageOrder_Linear,kWidth*4,0);
+    if(++m_frame%6==0)SubmitFrame();
+}
 
-	// Skip expensive decoding of flat frames, such as when the lens is covered.
-	int low = 255, high = 0;
-	for (int i = 0; i < kWidth * kHeight; i += 16)
-	{
-		const int luma = Luma(m_pixels[i]);
-		if (luma < low) low = luma;
-		if (luma > high) high = luma;
-	}
-	if (high - low < 16) return;
-
-	uint8_t *gray = quirc_begin(m_decoder, NULL, NULL);
-	for (int i = 0; i < kWidth * kHeight; ++i)
-		gray[i] = Luma(m_pixels[i]);
-	quirc_end(m_decoder);
-	const int count = quirc_count(m_decoder);
-	for (int i = 0; i < count; ++i)
-	{
-		memset(m_code, 0, sizeof(*m_code));
-		quirc_extract(m_decoder, i, m_code);
-		if (m_code->size <= 0 || m_code->size > QUIRC_MAX_GRID_SIZE) continue;
-		quirc_decode_error_t result = quirc_decode(m_code, m_data);
-		if (result == QUIRC_ERROR_DATA_ECC)
-		{
-			quirc_flip(m_code);
-			result = quirc_decode(m_code, m_data);
-		}
-		const int length = m_data->payload_len;
-		if (result != QUIRC_SUCCESS || length <= 0 || length > QUIRC_MAX_PAYLOAD) continue;
-		if (length > kPayloadLimit || memchr(m_data->payload, 0, length))
-		{
-			m_status->SetString(g_appPlugin->GetString(msg_qr_invalid));
-			continue;
-		}
-		m_result = paf::string(reinterpret_cast<const char *>(m_data->payload), length);
-		for (ui::Widget *guide : m_guides)
-			guide->SetColor(0.40f, 1.0f, 0.56f, 1.0f);
-		m_status->SetString(g_appPlugin->GetString(msg_qr_detected));
-		m_finishAt = sceKernelGetProcessTimeWide() + kConfirmationDuration;
-		StopCamera();
-		return;
-	}
+bool QrMenu::StartWorker(){
+    m_decodeMutex=sceKernelCreateMutex("FM::QrFrame",0,0,NULL);
+    m_decodeSignal=sceKernelCreateSema("FM::QrReady",0,0,1,NULL);
+    if(m_decodeMutex<0 || m_decodeSignal<0)return false;
+    m_workerRun=1;
+    m_decodeThread=sceKernelCreateThread("FM::QrDecode",DecodeThread,0x10000120,128*1024,0,0,NULL);
+    if(m_decodeThread<0){m_workerRun=0;return false;}
+    QrMenu *self=this;
+    if(sceKernelStartThread(m_decodeThread,sizeof(self),&self)<0){
+        m_workerRun=0;sceKernelDeleteThread(m_decodeThread);m_decodeThread=-1;return false;
+    }
+    return true;
+}
+void QrMenu::StopWorker(){
+    __atomic_store_n(&m_workerRun,0,__ATOMIC_RELEASE);
+    if(m_decodeSignal>=0)sceKernelSignalSema(m_decodeSignal,1);
+    if(m_decodeThread>=0){sceKernelWaitThreadEnd(m_decodeThread,NULL,NULL);sceKernelDeleteThread(m_decodeThread);m_decodeThread=-1;}
+    if(m_decodeSignal>=0){sceKernelDeleteSema(m_decodeSignal);m_decodeSignal=-1;}
+    if(m_decodeMutex>=0){sceKernelDeleteMutex(m_decodeMutex);m_decodeMutex=-1;}
+}
+void QrMenu::SubmitFrame(){
+    if(!m_workerRun || !fm_proto_foreground())return;
+    sceKernelLockMutex(m_decodeMutex,1,NULL);
+    bool available=m_frameState==Frame_Empty;
+    if(available)m_frameState=Frame_Writing;
+    sceKernelUnlockMutex(m_decodeMutex,1);
+    if(!available)return;
+    int low=255,high=0;
+    for(int i=0;i<kWidth*kHeight;i++){
+        unsigned gray=Luma(m_pixels[i]);m_gray[i]=gray;
+        if(gray<(unsigned)low)low=gray;if(gray>(unsigned)high)high=gray;
+    }
+    sceKernelLockMutex(m_decodeMutex,1,NULL);
+    m_decodeEpoch=fm_proto_epoch();
+    m_frameState=high-low>=4?Frame_Ready:Frame_Empty;
+    bool ready=m_frameState==Frame_Ready;
+    sceKernelUnlockMutex(m_decodeMutex,1);
+    if(ready)sceKernelSignalSema(m_decodeSignal,1);
+}
+int QrMenu::TryDecode(const uint8_t *gray){
+    uint8_t *dest=quirc_begin(m_decoder,NULL,NULL);
+    memcpy(dest,gray,kWidth*kHeight);quirc_end(m_decoder);
+    int count=quirc_count(m_decoder);
+    for(int i=0;i<count;i++){
+        memset(m_code,0,sizeof(*m_code));quirc_extract(m_decoder,i,m_code);
+        if(m_code->size<=0 || m_code->size>QUIRC_MAX_GRID_SIZE)continue;
+        quirc_decode_error_t error=quirc_decode(m_code,m_data);
+        if(error==QUIRC_ERROR_DATA_ECC){quirc_flip(m_code);error=quirc_decode(m_code,m_data);}
+        if(error!=QUIRC_SUCCESS || m_data->payload_len<=0)continue;
+        int length=m_data->payload_len;
+        if(length>kPayloadLimit || memchr(m_data->payload,0,length))return -1;
+        memcpy(m_payload,m_data->payload,length);m_payload[length]=0;return length;
+    }
+    return 0;
+}
+int QrMenu::DecodeThread(SceSize args,void *userdata){
+    if(args!=sizeof(QrMenu *) || !userdata)return 0;
+    QrMenu *menu=*(QrMenu **)userdata;
+    while(__atomic_load_n(&menu->m_workerRun,__ATOMIC_ACQUIRE)){
+        if(sceKernelWaitSema(menu->m_decodeSignal,1,NULL)<0)break;
+        if(!__atomic_load_n(&menu->m_workerRun,__ATOMIC_ACQUIRE))break;
+        sceKernelLockMutex(menu->m_decodeMutex,1,NULL);
+        bool work=menu->m_frameState==Frame_Ready;
+        unsigned epoch=menu->m_decodeEpoch;
+        if(work)menu->m_frameState=Frame_Busy;
+        sceKernelUnlockMutex(menu->m_decodeMutex,1);
+        if(!work)continue;
+        int result=0;
+        if(fm_proto_foreground())result=menu->TryDecode(menu->m_gray);
+        if(!result && fm_proto_foreground() && menu->m_failures>=4 &&
+            fm_qr_contrast(menu->m_gray,menu->m_scratch,kWidth*kHeight)){
+            result=menu->TryDecode(menu->m_scratch);
+            if(!result && menu->m_failures>=8 && fm_proto_foreground() &&
+                fm_qr_adaptive(menu->m_scratch,menu->m_scratch,kWidth,kHeight,
+                    menu->m_integral,(kWidth+1)*(kHeight+1),10,8))
+                result=menu->TryDecode(menu->m_scratch);
+        }
+        menu->m_failures=result?0:menu->m_failures+1;
+        sceKernelLockMutex(menu->m_decodeMutex,1,NULL);
+        if(result && epoch==fm_proto_epoch() && fm_proto_foreground()){
+            menu->m_payloadLength=result;menu->m_frameState=Frame_Result;
+        }else menu->m_frameState=Frame_Empty;
+        sceKernelUnlockMutex(menu->m_decodeMutex,1);
+    }
+    return 0;
+}
+void QrMenu::PrototypeBackground(bool hidden){
+    QrMenu *menu=s_liveQr;
+    if(!menu || menu->m_closing || !menu->m_cameraOpen)return;
+    if(hidden && menu->m_streaming){
+        sceCameraStop(SCE_CAMERA_DEVICE_BACK);menu->m_streaming=false;menu->m_backgroundPaused=true;
+    }else if(!hidden && menu->m_backgroundPaused){
+        int result=sceCameraStart(SCE_CAMERA_DEVICE_BACK);
+        menu->m_streaming=result>=0;menu->m_backgroundPaused=false;menu->m_nextFrame=0;
+        if(result<0)menu->m_status->SetString(g_appPlugin->GetString(msg_qr_camera_error));
+    }
 }
 
 void QrMenu::Finish()
 {
+	FM_PROTO_GUARD;
 	if (m_closing) return;
 	m_closing = true;
 	m_root->SetActivate(false);
@@ -221,6 +309,7 @@ void QrMenu::Finish()
 
 void QrMenu::Close()
 {
+	FM_PROTO_GUARD;
 	if (m_closing) return;
 	m_closing = true;
 	m_root->SetActivate(false);

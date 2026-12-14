@@ -1,6 +1,7 @@
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/sysmodule.h>
@@ -9,8 +10,19 @@
 #include <stdint.h>
 #include "native_ui.h"
 #include "native_queue.h"
+#include "native_progress.h"
+#ifdef FM_SHARED_DATA_SERVICE
+#include "data_worker.h"
+#endif
 
 #include "core/background_install.h"
+#include "core/promote_stage.h"
+#ifdef LP_UNIFIED
+#define module_start fm_service_start
+#define module_stop fm_service_stop
+#define fm_native_runtime_init() ((void)0)
+#define fm_native_runtime_fini() ((void)0)
+#endif
 
 /* AppMgr's process-not-found result is missing from older VitaSDK headers. */
 #define FM_APPMGR_NOT_FOUND 0x80802012u
@@ -32,7 +44,7 @@ void fm_install_trace(const char *stage, int result)
   SceUID fd = sceIoOpen(FM_BG_LOG, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
   if (fd < 0) return;
   char text[160];
-  int length = sceClibSnprintf(text, sizeof(text), "service7 %s: 0x%08X\n", stage, (unsigned)result);
+  int length = sceClibSnprintf(text, sizeof(text), "service9 %s: 0x%08X\n", stage, (unsigned)result);
   if (length > 0 && length < (int)sizeof(text)) sceIoWrite(fd, text, length);
   sceIoClose(fd);
 }
@@ -104,6 +116,9 @@ static int write_status(const char *state, const char *stage, int result)
   return write_file(FM_BG_STATUS, text, length);
 }
 
+static int promote_stat(const char *path){SceIoStat stat;return sceIoGetstat(path,&stat);}
+static int promote_start(const char *path){return scePromoterUtilityPromotePkgWithRif(path,0);}
+static void promote_pause(void){sceKernelDelayThread(100000);}
 static int promote_package(const char *package, const char **stage)
 {
   *stage = "load-promoter";
@@ -115,7 +130,8 @@ static int promote_package(const char *package, const char **stage)
   fm_install_trace(*stage, result);
   if (result >= 0) {
     *stage = "promote-package";
-    result = scePromoterUtilityPromotePkgWithRif(package, 1);
+    FmPromoteIo io={promote_stat,sceIoRename,promote_start,scePromoterUtilityGetState,scePromoterUtilityGetResult,promote_pause,fm_install_trace};
+    result=fm_promote_stage(package,&io);
     fm_install_trace(*stage, result);
     scePromoterUtilityExit();
   }
@@ -128,8 +144,10 @@ int fm_promote_prepared(const char *package, const char *expected_titleid)
   int result = fm_native_install_lock();
   if (result < 0) return result;
   char title[513] = { 0 }, titleid[12] = { 0 };
+  fm_native_budget_sample("promote-budget-before");
   result = read_metadata(package, title, titleid);
   fm_install_trace("read-package-metadata", result);
+  if(result>=0)fm_install_trace(titleid,0);
   if (result >= 0 && expected_titleid && sceClibMemcmp(titleid, expected_titleid, 10))
     result = (int)0x80010016;
   if (result >= 0) {
@@ -143,14 +161,19 @@ int fm_promote_prepared(const char *package, const char *expected_titleid)
     // missing optional PAF page must never prevent installation of the package.
     if (ui_result >= 0) sceKernelDelayThread(250000);
     else fm_install_trace("installer-ui-fallback", ui_result);
+    fm_native_installer_finalizing(title);
+    // Allow Shell to present the busy popup before promotion refreshes LiveArea.
+    sceKernelDelayThread(200000);
+    const uint64_t promote_started = sceKernelGetProcessTimeWide();
     result = promote_package(package, &stage);
+    fm_install_trace("promote-duration-ms", (int)((sceKernelGetProcessTimeWide()-promote_started)/1000));
     fm_native_installer_close(result, titleid);
   }
   fm_native_install_unlock();
   return result;
 }
 
-static void process_command(void)
+void fm_service_process_command(void)
 {
   SceUID fd = sceIoOpen(FM_BG_COMMAND, SCE_O_RDONLY, 0);
   if (fd < 0) return;
@@ -206,7 +229,9 @@ static int promote_thread(SceSize args, void *argp)
     SceIoStat stat;
     if (sceIoGetstat(FM_BG_READY, &stat) < 0)
       write_file(FM_BG_READY, FM_BG_READY_TAG, sizeof(FM_BG_READY_TAG) - 1);
-    process_command();
+#ifdef FM_SHARED_DATA_SERVICE
+    lp_data_ready_tick();
+#endif
     sceKernelDelayThread(100000);
   }
   sceIoRemove(FM_BG_READY);
@@ -220,9 +245,13 @@ int module_start(SceSize args, void *argp)
   (void)args;
   (void)argp;
   fm_native_runtime_init();
+#ifdef LP_UNIFIED
   int initialized = fm_native_queue_init();
+#else
+  int initialized = fm_native_queue_init_local();
+#endif
   if (initialized < 0) {
-    write_status("error", "native-queue-init", initialized);
+    write_status("service-error", "native-queue-init", initialized);
     // Also covers failures after hooks were installed but before networking
     // became available. Partial startup must not leave hooks/mutexes behind.
     fm_native_queue_stop();
@@ -232,13 +261,20 @@ int module_start(SceSize args, void *argp)
   sceIoMkdir("ux0:data", 0777);
   sceIoMkdir(FM_BG_DIR, 0777);
   running = 1;
-  worker = sceKernelCreateThread("FM::BackgroundPromoter7", promote_thread,
-      0x10000100, 0x10000, 0, 0, 0);
-  if (worker < 0) { fm_native_queue_stop(); fm_native_runtime_fini(); return SCE_KERNEL_START_FAILED; }
+  worker = sceKernelCreateThread("FM::BackgroundPromoter9", promote_thread,
+      0x10000100, 0x2000, 0, 0, 0);
+  fm_install_trace("init-heartbeat-thread",worker);
+  if (worker < 0) { write_status("service-error","heartbeat-thread",worker);running=0;fm_native_queue_stop();fm_native_runtime_fini();return SCE_KERNEL_START_FAILED; }
+  initialized=fm_local_queue_start();
+  fm_install_trace("init-local-worker",initialized);
+  if(initialized<0){write_status("service-error","local-worker",initialized);running=0;sceKernelDeleteThread(worker);worker=-1;fm_native_queue_stop();fm_native_runtime_fini();return SCE_KERNEL_START_FAILED;}
   int result = sceKernelStartThread(worker, 0, 0);
+  fm_install_trace("init-heartbeat-start",result);
   if (result < 0) {
+    write_status("service-error","heartbeat-start",result);
     sceKernelDeleteThread(worker);
     worker = -1;
+    if(fm_local_queue_stop()<0)return SCE_KERNEL_START_SUCCESS;
     fm_native_queue_stop();
     fm_native_runtime_fini();
     return SCE_KERNEL_START_FAILED;
@@ -250,19 +286,22 @@ int module_stop(SceSize args, void *argp)
 {
   (void)args;
   (void)argp;
-  if (worker < 0) return SCE_KERNEL_STOP_SUCCESS;
+  if(!fm_native_progress_can_unload()||fm_local_queue_stop()<0)return SCE_KERNEL_STOP_CANCEL;
+  if(worker<0){if(fm_native_queue_stop()<0)return SCE_KERNEL_STOP_CANCEL;fm_native_runtime_fini();return SCE_KERNEL_STOP_SUCCESS;}
   running = 0;
   SceUInt timeout = 5000000;
   if (sceKernelWaitThreadEnd(worker, NULL, &timeout) < 0) {
     running = 1;
+    fm_local_queue_start();
     return SCE_KERNEL_STOP_CANCEL;
   }
   if (fm_native_queue_stop() < 0) {
     // Keep the readiness worker available when a pending export prevents unload.
     sceKernelDeleteThread(worker);
     running = 1;
-    worker = sceKernelCreateThread("FM::BackgroundPromoter7", promote_thread,
-        0x10000100, 0x10000, 0, 0, 0);
+    fm_local_queue_start();
+    worker = sceKernelCreateThread("FM::BackgroundPromoter9", promote_thread,
+        0x10000100, 0x2000, 0, 0, 0);
     if (worker >= 0) sceKernelStartThread(worker, 0, 0);
     return SCE_KERNEL_STOP_CANCEL;
   }

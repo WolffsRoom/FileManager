@@ -24,6 +24,7 @@ public:
 		OptionMenuEvent_Close
 	};
 
+	struct Origin { float x,y; void *userdata; void (*nativeTail)(void *,float,bool); };
 	class Button
 	{
 	public:
@@ -33,15 +34,19 @@ public:
 
 	/** Explicitly allocate before construction; operator new can return NULL on Vita. */
 	static OptionMenu *Create(Plugin *workPlugin, ui::Widget *root, vector<Button> *buttons,
-		uint32_t pageHash = 0xd098335e, int32_t tag = 0);
+		uint32_t pageHash = 0xd098335e, int32_t tag = 0, const Origin *origin = NULL);
 
-	OptionMenu(Plugin *workPlugin, ui::Widget *root, vector<Button> *buttons, uint32_t pageHash = 0xd098335e, int32_t tag = 0);
+	OptionMenu(Plugin *workPlugin, ui::Widget *root, vector<Button> *buttons, uint32_t pageHash = 0xd098335e, int32_t tag = 0, const Origin *origin = NULL);
 
 	~OptionMenu();
 
 private:
 
 	void OnButton(ui::Widget *wdg);
+	static void OriginTask(void *userdata);
+	void UpdateOrigin();
+	Origin m_origin = {};
+	float m_nativeTailX = 0;
 	bool m_closing;
 	int32_t m_selectedHash;
 

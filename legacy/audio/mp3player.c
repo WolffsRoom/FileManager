@@ -86,11 +86,13 @@ static int MP3_playingSpeed = 0; // 0 = normal
 int MP3_defaultCPUClock = 70;
 static int MP3_fd = -1;
 
-#define INPUT_BUFFER_SIZE 2048
+#define INPUT_BUFFER_SIZE (32*1024)
 static unsigned char fileBuffer[INPUT_BUFFER_SIZE];
 static unsigned int samplesRead;
 static unsigned int MP3_filePos;
-static double MP3_newFilePos = -1;
+static int32_t MP3_newFilePos = -1;
+static int MP3_inputEof;
+static unsigned MP3_inputBytes;
 static double fileSize = 0;
 static double tagsize = 0;
 
@@ -140,55 +142,43 @@ short convertSample(mad_fixed_t sample) {
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //Streaming functions (adapted from Ghoti's MusiceEngine.c):
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-int fillFileBuffer() {
-    // Find out how much to keep and how much to fill.
-    const unsigned int   bytesToKeep   = Stream.bufend - Stream.next_frame;
-    unsigned int         bytesToFill   = sizeof(fileBuffer) - bytesToKeep;
-
-    // Want to keep any bytes?
-    if (bytesToKeep)
-        memmove(fileBuffer, fileBuffer + sizeof(fileBuffer) - bytesToKeep, bytesToKeep);
-
-    // Read into the rest of the file buffer.
-    unsigned char* bufferPos = fileBuffer + bytesToKeep;
-    while (bytesToFill > 0){
-        int bytesRead = sceIoRead(MP3_fd, bufferPos, bytesToFill);
-
-        if (bytesRead == 0x80010013) {
-            MP3_fd = sceIoOpen(MP3_fileName, SCE_O_RDONLY, 0777);
-            if (MP3_fd >= 0) {
-                sceIoLseek32(MP3_fd, MP3_filePos, SCE_SEEK_SET);
-            }
-
-            bytesRead = sceIoRead(MP3_fd, bufferPos, bytesToFill);
-        }
-
-        // EOF?
-        if (bytesRead <= 0)
-            return 2;
-
-        // Adjust where we're writing to.
-        bytesToFill -= bytesRead;
-        bufferPos += bytesRead;
-        MP3_filePos += bytesRead;
+int fillFileBuffer(){
+    unsigned keep=0;
+    if(Stream.next_frame&&Stream.bufend&&Stream.next_frame>=fileBuffer&&Stream.next_frame<=Stream.bufend&&Stream.bufend<=fileBuffer+sizeof(fileBuffer))keep=Stream.bufend-Stream.next_frame;
+    if(keep)memmove(fileBuffer,Stream.next_frame,keep);
+    if(MP3_inputEof){MP3_inputBytes=keep;return keep?0:2;}
+    unsigned used=keep;
+    while(used<sizeof(fileBuffer)-MAD_BUFFER_GUARD){
+        int n=sceIoRead(MP3_fd,fileBuffer+used,sizeof(fileBuffer)-MAD_BUFFER_GUARD-used);
+        if(n<=0){MP3_inputEof=1;break;}
+        used+=n;MP3_filePos+=n;
     }
-    return 0;
+    if(MP3_inputEof&&used){memset(fileBuffer+used,0,MAD_BUFFER_GUARD);used+=MAD_BUFFER_GUARD;}
+    MP3_inputBytes=used;return used?0:2;
 }
-
-void decode() {
-    while ((mad_frame_decode(&Frame, &Stream) == -1) && ((Stream.error == MAD_ERROR_BUFLEN) || (Stream.error == MAD_ERROR_BUFPTR))){
-        int tmp;
-        tmp = fillFileBuffer();
-        if (tmp==2)
-            eos = 1;
-        mad_stream_buffer(&Stream, fileBuffer, sizeof(fileBuffer));
+int decode(){
+    for(unsigned tries=0;tries<128;++tries){
+        if(mad_frame_decode(&Frame,&Stream)==0){
+            if(DoFilter||MP3_volume_boost)ApplyFilter(&Frame);
+            mad_timer_add(&Timer,Frame.header.duration);mad_synth_frame(&Synth,&Frame);return 0;
+        }
+        if(Stream.error==MAD_ERROR_BUFLEN||Stream.error==MAD_ERROR_BUFPTR){
+            if(fillFileBuffer()==2){eos=1;return -1;}
+            mad_stream_buffer(&Stream,fileBuffer,MP3_inputBytes);
+        }else if(!MAD_RECOVERABLE(Stream.error)){eos=1;return -1;}
     }
-    //Equalizers and volume boost (NEW METHOD):
-    if (DoFilter || MP3_volume_boost)
-        ApplyFilter(&Frame);
-
-    mad_timer_add(&Timer, Frame.header.duration);
-    mad_synth_frame(&Synth, &Frame);
+    eos=1;return -1;
+}
+static int applyMP3Seek(void){
+    int32_t request=__atomic_exchange_n(&MP3_newFilePos,-1,__ATOMIC_ACQ_REL);
+    if(request<0)return 0;
+    if(request<(int32_t)tagsize)request=(int32_t)tagsize;
+    int result=sceIoLseek32(MP3_fd,request,SCE_SEEK_SET);if(result<0){eos=1;return result;}
+    MP3_filePos=result;MP3_inputEof=0;MP3_inputBytes=0;samplesRead=0;eos=0;
+    mad_stream_finish(&Stream);mad_frame_finish(&Frame);
+    mad_stream_init(&Stream);mad_frame_init(&Frame);mad_synth_init(&Synth);
+    mad_timer_set(&Timer,(int)(MP3_info.length*(double)request/fileSize),0,1);
+    return 0;
 }
 
 void convertLeftSamples(Sample* first, Sample* last, const mad_fixed_t* src) {
@@ -216,6 +206,8 @@ void convertRightSamples(Sample* first, Sample* last, const mad_fixed_t* src) {
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 static void MP3Callback(void *buffer, unsigned int samplesToWrite, void *pdata){
     Sample *destination = (Sample*)buffer;
+    memset(buffer,0,samplesToWrite*4);
+    if(applyMP3Seek()<0)return;
 
     if (MP3_isPlaying == TRUE) {    //  Playing , so mix up a buffer
         MP3_outputInProgress = 1;
@@ -230,28 +222,6 @@ static void MP3Callback(void *buffer, unsigned int samplesToWrite, void *pdata){
 
                 samplesRead += samplesToWrite;
                 samplesToWrite = 0;
-
-                if (MP3_newFilePos >= 0)
-                {
-                    if (!MP3_newFilePos)
-                        MP3_newFilePos = ID3v2TagSize(MP3_fileName);
-
-                    int res = sceIoLseek32(MP3_fd, MP3_newFilePos, SCE_SEEK_SET);
-                    if (res == 0x80010013) {
-                        MP3_fd = sceIoOpen(MP3_fileName, SCE_O_RDONLY, 0777);
-                        if (MP3_fd >= 0) {
-                            sceIoLseek32(MP3_fd, MP3_filePos, SCE_SEEK_SET);
-                        }
-
-                        res = sceIoLseek32(MP3_fd, MP3_newFilePos, SCE_SEEK_SET);
-                    }
-
-                    if (res != MP3_filePos){
-                        MP3_filePos = MP3_newFilePos;
-                        mad_timer_set(&Timer, (int)((float)MP3_info.length / 100.0 * MP3_GetPercentage()), 1, 1);
-                    }
-                    MP3_newFilePos = -1;
-                }
 
                 //Check for playing speed:
                 if (MP3_playingSpeed){
@@ -279,7 +249,7 @@ static void MP3Callback(void *buffer, unsigned int samplesToWrite, void *pdata){
                     convertRightSamples(destination, destination + samplesAvailable, &Synth.pcm.samples[0][samplesRead]);
 
                 samplesRead = 0;
-                decode();
+                if(decode()<0){MP3_outputInProgress=0;return;}
 
                 destination += samplesAvailable;
                 samplesToWrite -= samplesAvailable;
@@ -576,6 +546,7 @@ int MP3_Load(char *filename){
     eos = 0;
     MP3_outputInProgress = 0;
     MP3_filePos = 0;
+    MP3_inputEof=0;MP3_inputBytes=0;MP3_newFilePos=-1;
     fileSize = 0;
     samplesRead = 0;
     MP3_fd = sceIoOpen(filename, SCE_O_RDONLY, 0777);
@@ -886,5 +857,7 @@ double MP3_getFilePosition()
 
 void MP3_setFilePosition(double position)
 {
-    MP3_newFilePos = position;
+    if(!isfinite(position)||position<0)return;
+    if(position>INT32_MAX)position=INT32_MAX;
+    __atomic_store_n(&MP3_newFilePos,(int32_t)position,__ATOMIC_RELEASE);
 }

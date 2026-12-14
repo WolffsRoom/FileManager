@@ -1,3 +1,6 @@
+#include <psp2/kernel/processmgr.h>
+#include "core/delete_queue.h"
+#include "core/folder_install_policy.h"
 #include <sdk_compat.h>
 #include <kernel.h>
 #include <paf.h>
@@ -7,6 +10,7 @@
 #include <ctype.h>
 #include <psp2/rtc.h>
 #include <psp2/touch.h>
+#include <psp2/ctrl.h>
 #include <psp2/io/dirent.h>
 
 #include "common.h"
@@ -15,8 +19,17 @@
 #include "option_menu.h"
 #include "text_input.h"
 #include "browser_menu.h"
+#include "core/ui_effects.h"
 #include "core/fileops.h"
 #include "settings.h"
+#include "core/install_route.h"
+#include "budgeted_image.h"
+#include "core/memory_budget.h"
+#include "core/image_dimensions.h"
+#include "core/media_selection.h"
+#include "core/gallery_navigation.h"
+#include "display_input.h"
+#include "core/install_presentation.h"
 #include "settings_menu.h"
 #include "preview_menu.h"
 #include "ftp.h"
@@ -26,12 +39,15 @@
 #include "info_menu.h"
 #include "notice_menu.h"
 #include "music_menu.h"
+#include "audio_tags_menu.h"
+#include "core/audio_tags.h"
 #include "qr_menu.h"
 #include "usb.h"
 #include "usb_menu.h"
 #include "core/music.h"
 #include "core/install.h"
 #include "core/install_queue.h"
+#include "core/local_install.h"
 #include "core/update_version.h"
 #include "core/bubble.h"
 #include "core/pfs.h"
@@ -58,11 +74,57 @@ using namespace paf;
 
 namespace {
 
+    // Entry buttons are renamed to their model index. Their original resource
+    // ID is no longer a valid lookup after CreateEntryWidget returns.
+    ui::Widget *GalleryTileButton(ui::Widget *tile) {
+        if (!tile) return NULL;
+        for (int i=0; i<tile->GetChildrenNum(); ++i) {
+            ui::Widget *child=tile->GetChild(i);
+            if (child && (child->FindChild(text_list_item_name)||child->FindChild(text_device_name))) return child;
+        }
+        return NULL;
+    }
+
 	// Progress and cancellation reach the C core through plain function pointers.
-	volatile bool s_cancel = false;
+	volatile int s_cancel = false;
+	bool s_residentSnapshot = false;
 	BrowserMenu *s_liveBrowser = NULL;
 	job::JobQueue *s_vpkIconQueue = NULL;
 	const char *const k_vpkCacheDir = FM_DATA_DIR "/vpk-icons";
+	bool ManagedIcon(const char *name, bool *temporary)
+	{
+		if(strlen(name)!=20 && strlen(name)!=24)return false;
+		for(unsigned i=0;i<16;++i)if(!isxdigit((unsigned char)name[i]))return false;
+		*temporary=!strcmp(name+16,".png.tmp");
+		return *temporary || !strcmp(name+16,".png");
+	}
+	void PruneVpkCache()
+	{
+		struct Cached {paf::string path;uint64_t stamp,size;};
+		paf::vector<Cached> files;uint64_t bytes=0;
+		SceUID dir=sceIoDopen(k_vpkCacheDir);if(dir<0)return;
+		SceIoDirent e={};
+		while(sceIoDread(dir,&e)>0){
+			bool temporary=false;if(!SCE_S_ISREG(e.d_stat.st_mode)||!ManagedIcon(e.d_name,&temporary))continue;
+			const paf::string path=paf::string(k_vpkCacheDir)+"/"+e.d_name;
+			if(temporary){sceIoRemove(path.c_str());continue;}
+			const SceDateTime &t=e.d_stat.st_mtime;
+			uint64_t stamp=((uint64_t)t.year<<40)|((uint64_t)t.month<<32)|((uint64_t)t.day<<24)|((uint64_t)t.hour<<16)|((uint64_t)t.minute<<8)|t.second;
+			files.push_back(Cached{path,stamp,(uint64_t)e.d_stat.st_size});bytes+=e.d_stat.st_size;
+		}
+		sceIoDclose(dir);
+		// Leave room for a batch of 16 new bubbles between maintenance passes.
+		while(files.size()>112 || bytes>7*1024*1024){
+			unsigned oldest=0;for(unsigned i=1;i<files.size();++i)if(files.at(i).stamp<files.at(oldest).stamp)oldest=i;
+			if(sceIoRemove(files.at(oldest).path.c_str())>=0)bytes-=files.at(oldest).size;
+			files.erase(files.begin()+oldest);if(files.empty())break;
+		}
+	}
+	class VpkCacheMaintenance : public job::JobItem {
+	public: VpkCacheMaintenance():job::JobItem("FM::IconCacheCleanup",NULL){}
+		int32_t Run() override {PruneVpkCache();return 0;}
+		void Finish(int32_t) override {}
+	};
 
 	uint64_t VpkCacheKey(const paf::string &path, const fs::Entry &entry)
 	{
@@ -105,12 +167,18 @@ namespace {
 			}
 			if (!cached)
 			{
+				static unsigned generated=0;if((++generated%16)==0)PruneVpkCache();
 				void *icon = NULL;
 				uint32_t size = 0;
-				if (readVpkIcon(m_path.c_str(), &icon, &size) >= 0 && icon)
-					makeBubblePng(icon, size, &result->png, &result->size);
+				if (readVpkIcon(m_path.c_str(), &icon, &size) >= 0 && icon){
+                    uint32_t w=0,h=0;uint64_t bytes=0;
+                    if(fm_image_dimensions((const uint8_t *)icon,size,&w,&h) &&
+                       fm_memory_rgba_bytes(w,h,&bytes) && bytes<=4ull*1024*1024)
+                        makeBubblePng(icon,size,&result->png,&result->size);
+                }
 				free(icon);
-				if (result->png && result->size)
+				// 16 insertions of at most 64 KiB fit the 1 MiB maintenance reserve.
+				if (result->png && result->size && result->size<=64*1024)
 				{
 					const paf::string temporary = cache + ".tmp";
 					fd = sceIoOpen(temporary.c_str(), SCE_O_CREAT | SCE_O_TRUNC | SCE_O_WRONLY, 0666);
@@ -189,8 +257,10 @@ namespace {
 	int32_t EnsureBackgroundInstaller()
 	{
 		static volatile int starting = 0;
+        static SceUID failedPid=-1;static int32_t failedResult=0;
 		while (__sync_lock_test_and_set(&starting, 1)) sceKernelDelayThread(1000);
 		struct UnlockStartup { volatile int *flag; ~UnlockStartup() { __sync_lock_release(flag); } } unlock = { &starting };
+		s_residentSnapshot=false;
 		sceIoMkdir(FM_BG_DIR, 0777);
 		int32_t result = sceIoRemove(FM_BG_READY);
 		if (result < 0 && (uint32_t)result != SCE_ERROR_ERRNO_ENOENT)
@@ -205,14 +275,44 @@ namespace {
 			int count = sceIoRead(fd, reply, sizeof(reply));
 			sceIoClose(fd);
 			if (count == sizeof(FM_BG_READY_TAG) - 1 && !memcmp(reply, FM_BG_READY_TAG, count)) {
+				s_residentSnapshot=true;
 				BackgroundInstallLog("reuse-resident-helper", 0);
 				return 0;
+			}
+			const char previousAsync[] = "FMBackgroundInstaller9-Async1";
+            const char async2[]="FMBackgroundInstaller9-Async2";
+            const char async3[]="FMBackgroundInstaller9-Async3";
+            const char async4[]="FMBackgroundInstaller9-Async4";
+			if((count==sizeof(FM_BG_READY_TAG_LEGACY)-1 && !memcmp(reply,FM_BG_READY_TAG_LEGACY,count)) ||
+				(count==sizeof(previousAsync)-1 && !memcmp(reply,previousAsync,count)) || (count==sizeof(async2)-1&&!memcmp(reply,async2,count)) || (count==sizeof(async3)-1&&!memcmp(reply,async3,count)) || (count==sizeof(async4)-1&&!memcmp(reply,async4,count))) {
+				BackgroundInstallLog("legacy-helper-restart-required",FM_INSTALL_SERVICE_OLD);return FM_INSTALL_SERVICE_OLD;
+			}
+		}
+		// v8 owns the same install-queue-v8/version2 local jobs. An app update
+		// cannot replace its already loaded Shell code. Challenge its heartbeat
+		// instead of trying to start a competing v9 promoter (EBUSY/START_FAILED).
+		const char *previousReady = FM_BG_DIR "/bginstall-v8.ready";
+		const char previousTag[] = "FMBackgroundInstaller8";
+		result = sceIoRemove(previousReady);
+		if (result >= 0 || (uint32_t)result == SCE_ERROR_ERRNO_ENOENT) {
+			for (unsigned attempt = 0; attempt < 5; ++attempt) {
+				sceKernelDelayThread(100000);
+				SceUID fd = sceIoOpen(previousReady, SCE_O_RDONLY, 0);
+				if (fd < 0) continue;
+				char reply[64] = {};
+				int count = sceIoRead(fd, reply, sizeof(reply));
+				sceIoClose(fd);
+				if (count == sizeof(previousTag)-1 && !memcmp(reply, previousTag, count)) {
+					BackgroundInstallLog("legacy-helper-restart-required", (int)0x80010010);
+					return (int)0x80010010;
+				}
 			}
 		}
 		SceUID shellPid = -1;
 		result = sceAppMgrGetIdByName(&shellPid, "NPXS19999");
 		BackgroundInstallLog("shell-pid", result < 0 ? result : shellPid);
 		if (result < 0) return result;
+        if(failedPid==shellPid){BackgroundInstallLog("startup-failure-cached",failedResult);return failedResult;}
 		result = taiLoadStartModuleForPid(shellPid, FM_BG_MODULE, 0, NULL, 0);
 		BackgroundInstallLog("load-helper", result);
 		// An already resident helper can return a load error and still reply.
@@ -228,6 +328,7 @@ namespace {
 					memcmp(reply, FM_BG_READY_TAG, count) == 0)
 				{
 					BackgroundInstallLog("helper-ready", 0);
+					s_residentSnapshot=true;
 					return 0;
 				}
 			}
@@ -235,8 +336,41 @@ namespace {
 		}
 		result = result < 0 ? result : (int32_t)0x8001006E;
 		BackgroundInstallLog("helper-not-ready", result);
+        failedPid=shellPid;failedResult=result;
 		return result;
 	}
+
+    int BackgroundQueueActive() {
+        SceUID dir=sceIoDopen(FM_QUEUE_ROOT);
+        if(dir<0)return (uint32_t)dir==0x80010002u?0:dir;
+        SceIoDirent entry={};int result=0,n=0;unsigned seen=0;
+        while((n=sceIoDread(dir,&entry))>0){
+            if(++seen>512){result=(int)0x80010010;break;}
+            char name[64];uint32_t token=0;
+            if(snprintf(name,sizeof(name),"fm-%s.vpk",entry.d_name)<(int)sizeof(name)&&fm_queue_token(name,&token)){
+                FmInstallJob job={};result=fm_queue_read(token,&job);
+                if((uint32_t)result==0x80010002u){
+                    // History directories can outlive both durable records.
+                    // Only proven absence is harmless: unreadable or damaged
+                    // records must not silently permit another preparation.
+                    char path[192];SceIoStat stat={};
+                    fm_queue_path(path,sizeof(path),token,"job");
+                    int primary=sceIoGetstat(path,&stat);
+                    fm_queue_path(path,sizeof(path),token,"job.bak");
+                    int backup=sceIoGetstat(path,&stat);
+                    if((uint32_t)primary==0x80010002u&&(uint32_t)backup==0x80010002u){
+                        result=0;memset(&entry,0,sizeof(entry));continue;
+                    }
+                    if(primary<0&&(uint32_t)primary!=0x80010002u)result=primary;
+                    else if(backup<0&&(uint32_t)backup!=0x80010002u)result=backup;
+                }
+                if(result<0){BackgroundInstallLog("queue-record-read",result);break;}
+                if(job.state!=FM_QUEUE_DONE&&job.state!=FM_QUEUE_ERROR){result=1;break;}
+            }
+            memset(&entry,0,sizeof(entry));
+        }
+        if(n<0)result=n;sceIoDclose(dir);return result;
+    }
 
 	bool BackgroundQueuePending()
 	{
@@ -250,7 +384,12 @@ namespace {
 			snprintf(name, sizeof(name), "fm-%s.vpk", item.d_name);
 			FmInstallJob job = {};
 			if (fm_queue_token(name, &token) && fm_queue_read(token, &job) >= 0 &&
-				(job.state == FM_QUEUE_QUEUED || job.state == FM_QUEUE_INSTALLING)) {
+				(job.state == FM_QUEUE_PREPARING || job.state == FM_QUEUE_QUEUED || job.state == FM_QUEUE_INSTALLING || job.state == FM_QUEUE_READY || job.state == FM_QUEUE_PROMOTING || job.state == FM_QUEUE_DONE || job.state == FM_QUEUE_ERROR)) {
+                if (job.state == FM_QUEUE_DONE || job.state == FM_QUEUE_ERROR) {
+                    char marker[192]; SceIoStat st = {};
+                    fm_queue_path(marker,sizeof(marker),token,"cleaned");
+                    if (sceIoGetstat(marker,&st)>=0 && st.st_size==1) continue;
+                }
 				pending = true; break;
 			}
 		}
@@ -311,10 +450,10 @@ namespace {
 		Method m_method;
 	};
 
-	void Enqueue(job::JobItem *item)
+	int Enqueue(job::JobItem *item)
 	{
 		common::SharedPtr<job::JobItem> param(item);
-		g_jobQueue->Enqueue(param);
+		return g_jobQueue->Enqueue(param);
 	}
 
 	void ResetNavigationFrame(ui::Widget *frame)
@@ -334,6 +473,7 @@ namespace {
 			return entry->isDir ? tex_ui_favorite_folder : tex_ui_favorite_file;
 		const char *ext = strrchr(entry->name.c_str(), '.');
 		if (!entry->isDir && ext && strcasecmp(ext, ".zip") == 0) return tex_ui_archive;
+		if (!entry->isDir && ext && (!strcasecmp(ext, ".7z") || !strcasecmp(ext, ".rar"))) return tex_ui_vpk;
 		if (!entry->isDir && ext && strcasecmp(ext, ".bin") == 0) return tex_ui_root;
 		if (!entry->isDir && ext && strcasecmp(ext, ".suprx") == 0) return tex_ui_suprx;
 		if (!entry->isDir && entry->kind != fs::Kind_Image && entry->kind != fs::Kind_Vpk &&
@@ -403,9 +543,9 @@ namespace {
 
 	bool IsArchive(const fs::Entry *entry)
 	{
-		if (!entry || entry->isDir || entry->kind != fs::Kind_Package) return false;
+		if (!entry || entry->isDir || (entry->kind != fs::Kind_Package && entry->kind != fs::Kind_Vpk)) return false;
 		const char *dot = strrchr(entry->name.c_str(), '.');
-		return dot && (strcasecmp(dot, ".zip") == 0 || strcasecmp(dot, ".rar") == 0 ||
+		return dot && (strcasecmp(dot, ".vpk") == 0 || strcasecmp(dot, ".zip") == 0 || strcasecmp(dot, ".rar") == 0 ||
 			strcasecmp(dot, ".7z") == 0 || strcasecmp(dot, ".tar") == 0 ||
 			strcasecmp(dot, ".gz") == 0);
 	}
@@ -421,6 +561,23 @@ namespace {
 	{
 		SceIoStat stat;
 		return sceIoGetstat((path + "/sce_sys/param.sfo").c_str(), &stat) >= 0;
+	}
+
+	intrusive_ptr<graph::Surface> InstallBubble(const char *path,VpkInfo *metadata=NULL,bool folder=false)
+	{
+		intrusive_ptr<graph::Surface> image;VpkInfo info={};
+		const int result=folder?readAppFolderInfo(path,&info):readVpkInfo(path,&info);
+		if(result>=0 && info.icon){
+			void *png=NULL;uint32_t size=0;
+			if(makeBubblePng(info.icon,info.iconSize,&png,&size)>=0){
+				int32_t result=-1;auto file=MemFile::Open(png,size,&result);
+				if(result>=0 && file.get())image=graph::Surface::Load(gutil::GetDefaultSurfacePool(),common::SharedPtr<File>(file));
+				free(png);
+			}
+		}
+		free(info.icon);info.icon=NULL;info.iconSize=0;
+		if(metadata)*metadata=info;
+		return image;
 	}
 
 	bool ContainsNoCase(const char *text, const char *needle)
@@ -452,6 +609,7 @@ namespace {
 	{
 		BrowserMenu *menu = reinterpret_cast<BrowserMenu *>(userdata);
 		if (!menu) return;
+
 		menu->UpdateBackground();
 		menu->PollSearch();
 	}
@@ -535,14 +693,14 @@ BrowserMenu::BrowserMenu() : m_clipboardIsMove(false), m_pending(Pending_None), 
 	leftButton->AddEventCallback(ui::Button::CB_BTN_DECIDE,
 	[](int32_t type, ui::Handler *self, ui::Event *e, void *userdata)
 	{
-		reinterpret_cast<BrowserMenu *>(userdata)->OnBack();
+		static_cast<BrowserMenu*>(userdata)->OnHorizontal(-1);
 	}, this);
 	ui::Widget *rightButton = m_root->FindChild(button_right_page_browser);
 	rightButton->SetKeycode(inputdevice::pad::Data::PAD_RIGHT);
 	rightButton->AddEventCallback(ui::Button::CB_BTN_DECIDE,
 	[](int32_t type, ui::Handler *self, ui::Event *e, void *userdata)
 	{
-		reinterpret_cast<BrowserMenu *>(userdata)->OnForward();
+		static_cast<BrowserMenu*>(userdata)->OnHorizontal(1);
 	}, this);
 
 	// Select: FTP or QR code, as chosen in the settings (FMVita's Select action).
@@ -586,6 +744,10 @@ BrowserMenu::BrowserMenu() : m_clipboardIsMove(false), m_pending(Pending_None), 
 	}, this);
 
 	m_ftpIndicator = m_root->FindChild(plane_ftp_indicator_page_browser);
+	m_root->FindChild(button_ftp_status_page_browser)->SetActivate(false);
+	m_root->FindChild(button_ftp_status_page_browser)->AddEventCallback(ui::Button::CB_BTN_DECIDE,[](int32_t,ui::Handler*,ui::Event*,void *user){
+		DeferCall([](void *v){BrowserMenu *menu=static_cast<BrowserMenu*>(v);if(ftp::IsRunning())menu->StartFtp();},user);
+	},this);
 	m_ftpIndicator->SetColor(1.0f, 1.0f, 1.0f, 0.5f);
 	m_ftpIndicator->Hide(common::transition::Type_Reset);
 	m_musicIndicator = m_root->FindChild(button_music_indicator_page_browser);
@@ -608,6 +770,14 @@ BrowserMenu::BrowserMenu() : m_clipboardIsMove(false), m_pending(Pending_None), 
 	m_alphaButton->Hide(common::transition::Type_Reset);
 	m_selectionBar = m_root->FindChild(plane_selection_bar_page_browser);
 	m_selectionBar->Hide(common::transition::Type_Reset);
+	ui::Widget *paste=m_root->FindChild(button_paste_clipboard_page_browser);
+	paste->SetString(g_appPlugin->GetString(msg_opt_paste));
+	paste->Hide(common::transition::Type_Reset);
+	paste->AddEventCallback(ui::Button::CB_BTN_DECIDE,[](int32_t,ui::Handler*,ui::Event*,void *data){static_cast<BrowserMenu*>(data)->DoActionPublic(Action_Paste);},this);
+    ui::Widget *cancelClipboard=m_root->FindChild(button_cancel_clipboard_page_browser);
+    cancelClipboard->SetString(g_appPlugin->GetString(msg_cancel_clipboard));
+    cancelClipboard->Hide(common::transition::Type_Reset);
+    cancelClipboard->AddEventCallback(ui::Button::CB_BTN_DECIDE,[](int32_t,ui::Handler*,ui::Event*,void *data){static_cast<BrowserMenu*>(data)->DoActionPublic(Action_CancelClipboard);},this);
 	m_selectionAllButton = m_root->FindChild(button_all_selection_page_browser);
 	ui::Widget *selectionCopy = m_root->FindChild(button_copy_selection_page_browser);
 	ui::Widget *selectionMove = m_root->FindChild(button_move_selection_page_browser);
@@ -657,6 +827,9 @@ BrowserMenu::BrowserMenu() : m_clipboardIsMove(false), m_pending(Pending_None), 
 	m_root->AddEventCallback(OptionMenu::OptionMenuEvent,
 	[](int32_t type, ui::Handler *self, ui::Event *e, void *userdata)
 	{
+		if(e->GetValue(2)==2 && e->GetValue(0)==OptionMenu::OptionMenuEvent_Button){
+			static_cast<BrowserMenu*>(userdata)->ChooseArchiveFormat(e->GetValue(1));return;
+		}
 		if (e->GetValue(2) == 0)
 		{
 			BrowserMenu *menu = reinterpret_cast<BrowserMenu *>(userdata);
@@ -674,6 +847,8 @@ BrowserMenu::BrowserMenu() : m_clipboardIsMove(false), m_pending(Pending_None), 
 	iconQueue.priority = SCE_KERNEL_COMMON_QUEUE_HIGHEST_PRIORITY + 1;
 	iconQueue.stack_size = SCE_KERNEL_256KiB;
 	s_vpkIconQueue = new job::JobQueue("FM::VpkIcons", &iconQueue);
+	common::SharedPtr<job::JobItem> cleanup(new VpkCacheMaintenance());
+	s_vpkIconQueue->Enqueue(cleanup);
 	PushPage(paf::string());
 }
 
@@ -702,8 +877,19 @@ BrowserMenu::~BrowserMenu()
 
 void BrowserMenu::UpdateBackground()
 {
+	FM_PROTO_GUARD;
+	if (!fm_proto_foreground()) return;
+    if(m_operationRunning)dialog::SetInstallFinalizing(fm_install_is_finalizing()!=0);
+	if (m_operationRunning && m_installDimStarted) {
+		const bool input=DisplayWakeInput();
+		const bool enabled=settings::Get().autoDimScreen!=0;
+		const uint64_t now=sceKernelGetProcessTimeWide();
+		if((input||!enabled)&&m_installDimmed){m_installDimmed=false;dialog::DimProgress(false);}
+		if(fm_display_idle_due(enabled,true,input,now,&m_installDimStarted)&&!m_installDimmed){m_installDimmed=true;dialog::DimProgress(true);}
+	}
 	UpdateNavigation();
 	PollRowTouch();
+	if(!m_pages.empty()&&Top()->gallery)PaintGalleryCursor(Top());
 	if (++m_vpkIconPoll % 6 == 0) PumpVpkIcons();
 	theme::UpdateBackground(m_background);
 	const bool playing = MusicMenu::HasMinimized();
@@ -742,6 +928,7 @@ void BrowserMenu::UpdateBackground()
 	if (ftpActive != m_ftpShown)
 	{
 		m_ftpShown = ftpActive;
+		m_root->FindChild(button_ftp_status_page_browser)->SetActivate(ftpActive);
 		if (ftpActive) m_ftpIndicator->Show(common::transition::Type_Reset);
 		else
 		{
@@ -792,7 +979,7 @@ void BrowserMenu::UpdateBackground()
 			m_updateStatusChecked = true;
 			FmUpdateReceipt receipt = {};
 			FmInstallJob update = {};
-			if (fmReadUpdateReceipt(&receipt) >= 0 && fm_queue_read(receipt.token, &update) >= 0) {
+			if (fmReadUpdateReceipt(&receipt) >= 0 && (fm_queue_read(receipt.token, &update) >= 0 || fm_queue_read_previous(receipt.token,&update)>=0)) {
 				FmBuildInfo running = {};
 				fmReadBuildInfo("app0:" FM_BUILD_FILE, &running);
 				uint32_t message = msg_self_pending;
@@ -825,7 +1012,14 @@ void BrowserMenu::UpdateBackground()
 			if (length > 0)
 			{
 				status[length] = 0;
-				if (strstr(status, "state=done"))
+				if (strstr(status, "stage=native-queue-init\n"))
+				{
+					// This is service startup, not a failed install. The explicit
+					// request reports it; reopening the browser must remain usable.
+					BackgroundInstallLog("startup-service-status", 0);
+					sceIoRemove(FM_BG_STATUS);
+				}
+				else if (strstr(status, "state=done"))
 				{
 					sceIoRemove(FM_BG_STATUS);
 					dialog::OpenOk(g_appPlugin, g_appPlugin->GetString(msg_bg_install_title),
@@ -942,7 +1136,7 @@ void BrowserMenu::UpdateAlphaIndex()
 			// Never send focus to a list that is no longer the active page.
 			if (m_pages.empty() || Top() != page || !page->list->IsVisible()) return;
 			page->focused = i;
-			page->list->SetFocus(0, i, ui::ListView::FOCUS_ALIGN_TYPE_HEAD, NULL);
+			FocusEntry(page, i, ui::ListView::FOCUS_ALIGN_TYPE_HEAD);
 			break;
 		}
 	}
@@ -966,7 +1160,7 @@ void BrowserMenu::SetSearchVisible(bool visible)
 		if (page->cellCount > 0)
 		{
 			page->focused = 0;
-			page->list->SetFocus(0, 0, ui::ListView::FOCUS_ALIGN_TYPE_HEAD, NULL);
+			FocusEntry(page, 0, ui::ListView::FOCUS_ALIGN_TYPE_HEAD);
 		}
 		m_search->SetFocusedState(true);
 		m_search->BeginEdit();
@@ -978,7 +1172,7 @@ void BrowserMenu::SetSearchVisible(bool visible)
 		UpdateListViewport(page);
 		if (page->focused >= 0 && page->focused < (int32_t)page->entries.size())
 		{
-			page->list->SetFocus(0, page->focused, ui::ListView::FOCUS_ALIGN_TYPE_CENTER, NULL);
+			FocusEntry(page, page->focused, ui::ListView::FOCUS_ALIGN_TYPE_CENTER);
 		}
 	}
 }
@@ -1023,8 +1217,7 @@ void BrowserMenu::SetRowIcon(BrowserPage *page, int32_t index, ui::Widget *butto
 		return;
 	}
 	if (!button) {
-		ui::ListItem *item = page->list->GetListItem(0, index);
-		if (item) button = item->FindChild(image_button_list_item);
+		button=EntryButton(page,index);
 	}
 	if (!button)
 	{
@@ -1032,12 +1225,41 @@ void BrowserMenu::SetRowIcon(BrowserPage *page, int32_t index, ui::Widget *butto
 	}
 	intrusive_ptr<graph::Surface> tex = Icon(page->opened == index ? tex_ui_parent : IconFor(page->entries.at(index), page->path));
 	const fs::Entry *entry = page->entries.at(index);
+	if(page->gallery){
+        if(!button)button=EntryButton(page,index);
+        if(!button)return;
+        ui::Widget *art=button->FindChild(plane_gallery_thumbnail);if(!art)return;
+        if(!ThumbnailVisible(page,button))return;
+        auto tex=entry->isDir?Icon(IconFor(entry,page->path)):Thumbnail(fs::Join(page->path,entry->name),*entry);
+        if(!tex.get())return; // Keep the bound thumbnail while a decode is pending.
+        intrusive_ptr<graph::Surface> bound;art->GetTexture(bound);if(bound.get()==tex.get())return;
+        if(tex.get()){art->SetTexture(tex);art->SetColor(1,1,1,1);art->Show(common::transition::Type_Reset);float w=tex->GetWidth(),h=tex->GetHeight();float scale=180.0f/w;if(h*scale>112.0f)scale=112.0f/h;art->SetSize(w*scale,h*scale,0);}
+        return;
+    }
 	if (!page->archiveRoot && entry->kind == fs::Kind_Vpk && settings::Get().showVpkIcons && !fs::IsRootStyle(page->path))
 	{
 		intrusive_ptr<graph::Surface> bubble = VpkIcon(fs::Join(page->path, entry->name), *entry);
 		if (bubble.get()) tex = bubble;
 	}
-	if (tex.get())
+	if(!page->archiveRoot&&!entry->isDir&&settings::Get().showMusicCovers&&musicSupported(entry->name.c_str())&&ThumbnailVisible(page,button)){
+        auto cover=Thumbnail(fs::Join(page->path,entry->name),*entry);
+        if(cover.get())tex=cover;
+    }
+    if(!page->archiveRoot&&!entry->isDir&&entry->kind==fs::Kind_Image){
+        auto preview=intrusive_ptr<graph::Surface>();
+        if(settings::Get().showImagePreviews&&ThumbnailVisible(page,button))
+            preview=Thumbnail(fs::Join(page->path,entry->name),*entry);
+        float width=102.0f,height=70.0f;
+        if(preview.get()){
+            tex=preview;
+            const float w=preview->GetWidth(),h=preview->GetHeight();
+            const float fit=(102.0f/w<70.0f/h)?102.0f/w:70.0f/h;
+            width=w*fit;height=h*fit;
+        }
+        math::v3 imageSize;float values[4]={width,height,0,0};memcpy(&imageSize,values,sizeof(imageSize));
+        static_cast<ui::ImageButton*>(button)->SetTextureSize(imageSize);
+    }
+	if (tex.get()&&!page->gallery)
 	{
 		button->SetTexture(tex);
 	}
@@ -1119,6 +1341,7 @@ void BrowserMenu::PushPage(const paf::string &path, bool forceDecrypt, bool owns
 
 	BrowserPage *page = new BrowserPage();
 	page->opened = -1;
+	page->gallery = false;page->galleryOverride=-1;
 	page->path = physicalPath;
 	page->logicalPath = logicalPath;
 	page->ownsMount = ownsMount;
@@ -1174,6 +1397,114 @@ void BrowserMenu::PushPage(const paf::string &path, bool forceDecrypt, bool owns
 	Enqueue(new LoadJob(this, page, false));
 }
 
+namespace {
+int MediaType(const fs::Entry *entry){
+    if(entry->isDir)return FM_MEDIA_FOLDER;
+    if(entry->kind==fs::Kind_Image)return FM_MEDIA_IMAGE;
+    const char*ext=strrchr(entry->name.c_str(),'.');
+    return ext&&!strcasecmp(ext,".mp3")?FM_MEDIA_MP3:FM_MEDIA_OTHER;
+}
+class GalleryThumbnailJob:public job::JobItem {
+    paf::string path;uint64_t key;unsigned epoch;
+public:
+    GalleryThumbnailJob(const paf::string&p,uint64_t k):job::JobItem("FM::GalleryThumbnail",NULL),path(p),key(k),epoch(fm_proto_epoch()){}
+    int32_t Run() override {
+        struct Result{uint64_t key;unsigned epoch;intrusive_ptr<graph::Surface> tex;};
+        auto*r=new Result{key,epoch,intrusive_ptr<graph::Surface>()};
+        if(fm_proto_foreground()&&fm_proto_epoch()==epoch){
+            if(musicSupported(path.c_str())){void *data=NULL;uint32_t size=0;if(fm_audio_cover_read(path.c_str(),&data,&size)==FM_TAG_OK){r->tex=fmgraph::LoadThumbnailBuffer(data,size,80,80);free(data);}}
+            else r->tex=fmgraph::LoadThumbnail(path.c_str(),180,112);
+        }
+        DeferCall([](void*v){auto*r=static_cast<Result*>(v);if(s_liveBrowser){bool current=fm_proto_foreground()&&r->epoch==fm_proto_epoch();if(!current)r->tex.clear();s_liveBrowser->CommitThumbnail(r->key,r->tex,current);}delete r;},r);
+        return 0;
+    }
+    void Finish(int32_t) override {}
+};
+}
+void BrowserMenu::OnHorizontal(int delta){
+    if(!m_pages.empty()&&Top()->gallery)NavigateGallery(NULL,delta);
+    else if(delta<0)OnBack();else OnForward();
+}
+void BrowserMenu::NavigateGallery(ui::Widget *button,int delta){
+    if(m_pages.empty()||!Top()->gallery||!Top()->loaded||m_optionsPending||dialog::IsActive())return;
+    auto*page=Top();int index=page->focused,count=page->entries.size();
+    const uint64_t now=sceKernelGetProcessTimeWide();
+    if(m_galleryNavAt && delta==m_galleryNavDelta && now-m_galleryNavAt<50000)return;
+    m_galleryNavAt=now;m_galleryNavDelta=delta;
+    if(index<0||index>=count)return;
+    int next=fm_gallery_next(index,count,delta);if(next==index)return;
+    struct Move{BrowserMenu*menu;BrowserPage*page;int index;};
+    auto*move=new Move{this,page,next};
+    DeferCall([](void*v){auto*m=static_cast<Move*>(v);if(!m->menu->m_pages.empty()&&m->menu->Top()==m->page&&m->page->loaded){m->page->focused=m->index;m->menu->FocusEntry(m->page,m->index,ui::ListView::FOCUS_ALIGN_TYPE_CENTER);}delete m;},move);
+}
+void BrowserMenu::ConfigureGallery(BrowserPage *page){
+    FmMediaSelection counts={};
+    for(uint32_t i=0;i<page->all.size();++i)fm_media_selection_add(&counts,MediaType(page->all[i]));
+    page->gallery=!page->archiveRoot&&!fs::IsRootStyle(page->path)&&fm_media_selection_gallery(&counts,page->galleryOverride<0?settings::Get().galleryMode:page->galleryOverride);
+    page->list->SetScrollType(ui::ListView::SCROLL_TYPE_VERTICAL);
+    page->list->SetSegmentLayoutType(0,ui::ListView::LAYOUT_TYPE_LIST);
+    page->list->SetCellSizeDefault(0,page->gallery?math::v4(960.0f,166.0f):math::v4(960.0f,(fs::IsRootStyle(page->path)?k_rowRoot:k_rowFile)*settings::InterfaceScale()));
+}
+bool BrowserMenu::MergeSelection(paf::string *image,paf::vector<paf::string>*songs){
+    image->clear();songs->clear();if(m_pages.empty()||Top()->archiveRoot||fs::IsRootStyle(Top()->path))return false;
+    FmMediaSelection counts={};
+    BrowserPage *page=Top();
+    for(uint32_t i=0;i<page->all.size();++i){auto*entry=page->all[i];if(!entry->marked)continue;int type=MediaType(entry);fm_media_selection_add(&counts,type);auto path=fs::Join(page->path,entry->name);if(type==FM_MEDIA_IMAGE)*image=path;else if(type==FM_MEDIA_MP3)songs->push_back(path);}
+    if(!fm_media_selection_merge(&counts,1))return false;
+    SceIoStat st={};if(sceIoGetstat(image->c_str(),&st)<0||st.st_size<=0||st.st_size>4*1024*1024)return false;
+    SceUID fd=sceIoOpen(image->c_str(),SCE_O_RDONLY,0);if(fd<0)return false;
+    uint8_t *header=(uint8_t*)malloc(65536);if(!header){sceIoClose(fd);return false;}
+    int n=sceIoRead(fd,header,65536);sceIoClose(fd);uint32_t w=0,h=0;
+    bool square=n>0&&fm_image_dimensions(header,n,&w,&h)&&w==h;free(header);
+    return square;
+}
+bool BrowserMenu::ThumbnailVisible(BrowserPage *page,ui::Widget *button) const{
+    if(!page||!button)return true;
+    const auto*row=button->UpdateMatrix();const auto*base=m_root->UpdateMatrix();
+    if(!row||!base)return button->GetName().GetIDHash()<24;
+    const float y=row->translation_y()-base->translation_y();
+    return y>=-355.0f&&y<=260.0f; // Visible rows plus a small prefetch margin.
+}
+intrusive_ptr<graph::Surface> BrowserMenu::Thumbnail(const paf::string &path,const fs::Entry &entry){
+    uint64_t key=VpkCacheKey(path,entry);uint64_t now=sceKernelGetProcessTimeWide();
+    for(unsigned i=0;i<16;++i)if(m_missingArt[i]==key)return intrusive_ptr<graph::Surface>();
+    for(uint32_t i=0;i<m_thumbnailCount;++i){auto&c=m_thumbnails[i];if(c.key!=key)continue;if(c.pending||c.tex.get()||now<c.lastUsed+2000000ULL){c.lastUsed=c.tex.get()?now:c.lastUsed;return c.tex;}c.key=0;}
+    // One decode at a time: rapid scrolling cannot queue an entire folder.
+    for(uint32_t i=0;i<m_thumbnailCount;++i)if(m_thumbnails[i].pending)return intrusive_ptr<graph::Surface>();
+    if(!fm_proto_foreground()||!s_vpkIconQueue)return intrusive_ptr<graph::Surface>();
+    unsigned slot=m_thumbnailCount;
+    if(slot<32)++m_thumbnailCount;
+    else{
+        slot=32;auto*page=m_pages.empty()?NULL:Top();
+        for(unsigned i=0;i<32;++i){bool pinned=false;
+            if(page)for(auto*b:page->liveRows){int id=(int)b->GetName().GetIDHash();
+                if(id>=0&&id<(int)page->entries.size()&&ThumbnailVisible(page,b)&&VpkCacheKey(fs::Join(page->path,page->entries[id]->name),*page->entries[id])==m_thumbnails[i].key){pinned=true;break;}}
+            if(!pinned&&(slot==32||m_thumbnails[i].lastUsed<m_thumbnails[slot].lastUsed))slot=i;
+        }
+        if(slot==32)return intrusive_ptr<graph::Surface>();
+    }
+    auto&c=m_thumbnails[slot];
+    // A PAF cell can survive outside the viewport. Release its old GPU binding
+    // together with cache eviction, otherwise a 50-image folder retains all 50.
+    if(c.key&&!m_pages.empty()){
+        auto*page=Top();for(auto*b:page->liveRows){int id=(int)b->GetName().GetIDHash();
+            if(id>=0&&id<(int)page->entries.size()&&!ThumbnailVisible(page,b)&&VpkCacheKey(fs::Join(page->path,page->entries[id]->name),*page->entries[id])==c.key){
+                if(auto*art=b->FindChild(plane_gallery_thumbnail))art->SetTexture(Icon(IconFor(page->entries[id],page->path)));
+                else if(page->entries[id]->kind==fs::Kind_Image)b->SetTexture(Icon(IconFor(page->entries[id],page->path)));
+            }
+        }
+    }
+    c.key=key;c.lastUsed=now;c.pending=true;c.tex.clear();
+    common::SharedPtr<job::JobItem> work(new GalleryThumbnailJob(path,key));if(s_vpkIconQueue->Enqueue(work)<0)c.pending=false;
+    return intrusive_ptr<graph::Surface>();
+}
+void BrowserMenu::CommitThumbnail(uint64_t key,intrusive_ptr<graph::Surface> tex,bool cacheMissing){
+    for(uint32_t i=0;i<m_thumbnailCount;++i)if(m_thumbnails[i].key==key){m_thumbnails[i].pending=false;m_thumbnails[i].tex=tex;m_thumbnails[i].lastUsed=sceKernelGetProcessTimeWide();break;}
+    if(cacheMissing&&!tex.get()&&fm_proto_foreground()&&!(!m_pages.empty()&&Top()->gallery)){for(unsigned i=15;i>0;--i)m_missingArt[i]=m_missingArt[i-1];m_missingArt[0]=key;}
+    if(m_pages.empty())return;
+    auto*page=Top();for(uint32_t i=0;i<page->liveRows.size();++i){auto*b=page->liveRows[i];int id=(int)b->GetName().GetIDHash();if(id>=0&&id<(int)page->entries.size()&&VpkCacheKey(fs::Join(page->path,page->entries[id]->name),*page->entries[id])==key)SetRowIcon(page,id,b);}
+}
+
 void BrowserMenu::CreatePageList(BrowserPage *page)
 {
 	const bool native = settings::Get().navigation3D == settings::Navigation_Native;
@@ -1186,17 +1517,87 @@ void BrowserMenu::CreatePageList(BrowserPage *page)
 	page->selectionSpace = false;
 	page->list->SetItemFactory(new ListViewCb(this));
 	page->list->InsertSegment(0, 1);
-	math::v4 cellSize(960.0f, fs::IsRootStyle(page->path) ? k_rowRoot : k_rowFile);
+	page->interfaceMode = settings::Get().interfaceMode;
+	math::v4 cellSize(960.0f, (fs::IsRootStyle(page->path) ? k_rowRoot : k_rowFile) * settings::InterfaceScale());
 	page->list->SetCellSizeDefault(0, cellSize);
 	page->list->SetSegmentLayoutType(0, ui::ListView::LAYOUT_TYPE_LIST);
+	ConfigureGallery(page);
 }
 
+int32_t BrowserMenu::VisibleRowHead(const BrowserPage *page) const
+{
+	int32_t first=-1;
+	for(uint32_t i=0;i<page->liveRows.size();++i){
+		const int32_t id=(int32_t)page->liveRows.at(i)->GetName().GetIDHash();
+		if(id>=0 && id<(int32_t)page->entries.size() && (first<0||id<first))first=id;
+	}
+	return first>=0?first:0;
+}
+float BrowserMenu::RowCenterY(const BrowserPage *page,int32_t index) const
+{
+	const float h=page->gallery?166.0f:(fs::IsRootStyle(page->path)?k_rowRoot:k_rowFile)*settings::InterfaceScale();
+	const float top=176.0f-(m_searchVisible?80.0f:0.0f);
+	const float bottom=-272.0f+(page->selectionSpace?68.0f:0.0f);
+	float y=top-h*((float)(page->gallery?(index/4-VisibleRowHead(page)/4):index-VisibleRowHead(page))+0.5f);
+	if(y>top-h*0.5f)y=top-h*0.5f;
+	if(y<bottom+h*0.5f)y=bottom+h*0.5f;
+	return y;
+}
+
+bool BrowserMenu::ResolveOptionOrigin(float *y)
+{
+	if (m_pages.empty() || m_optionTarget<0 || m_optionTarget>=(int32_t)Top()->entries.size()) return false;
+	ui::Widget *button=EntryButton(Top(),m_optionTarget);
+	if (!button) return false;
+	// Typed pointer-return API avoids the unsupported vector-return getters.
+	// Resolve each frame, since native focus scrolling may finish after opening.
+	const math::matrix *row=button->UpdateMatrix();
+	const math::matrix *base=m_root->UpdateMatrix();
+	if (!row || !base) return false;
+	const float actual=row->translation_y()-base->translation_y();
+	if (!(actual>=-544.0f && actual<=544.0f)) return false;
+	*y=actual;return true;
+}
+
+void BrowserMenu::SetNativeContextTail(float x,bool visible)
+{
+	if(m_pages.empty())return;
+	ui::Widget *entry=EntryButton(Top(),m_optionTarget);
+	ui::Widget *tail=entry&&entry->GetParent()?entry->GetParent()->FindChild(plane_context_row_arrow):NULL;
+	// A recycled/retiring cell can retain a previously shown marker. Clear every
+	// other live marker, including ancestor pages still drawn by native navigation.
+	for(uint32_t p=0;p<m_pages.size();++p)for(uint32_t i=0;i<m_pages[p]->liveRows.size();++i){
+		ui::Widget *row=m_pages[p]->liveRows[i]->GetParent();
+		ui::Widget *marker=row?row->FindChild(plane_context_row_arrow):NULL;
+		if(marker && (!visible || marker!=tail))marker->Hide(common::transition::Type_Reset);
+	}
+	if(!tail)return;
+	if(!visible){tail->Hide(common::transition::Type_Reset);return;}
+	// Let native cell layout apply its real fractional scroll and transform.
+	// No generated-row index, world-matrix approximation or half-row correction.
+	if(Top()->gallery&&m_optionTarget>=0)x-= -360.0f+240.0f*(m_optionTarget%4);
+	tail->SetPos(x,0.0f,0.0f);tail->SetColor(0.14f,0.16f,0.18f,1.0f);
+	tail->Show(common::transition::Type_Reset);
+}
 void BrowserMenu::EnsurePageLayout(BrowserPage *page, bool rebuild)
 {
 	const bool native = settings::Get().navigation3D == settings::Navigation_Native;
-	if (!rebuild && native == (page->frame == page->list)) return;
+	if (!rebuild && native == (page->frame == page->list) && page->interfaceMode == settings::Get().interfaceMode) return;
 
 	const bool selectionSpace = page->selectionSpace;
+	// Use generated row identities, never native ancestor-coordinate queries.
+	const int32_t anchor=VisibleRowHead(page);
+	if(native==(page->frame==page->list) && page->interfaceMode!=settings::Get().interfaceMode) {
+		page->interfaceMode=settings::Get().interfaceMode;
+		page->list->SetCellSizeDefault(0,math::v4(960.0f,(fs::IsRootStyle(page->path)?k_rowRoot:k_rowFile)*settings::InterfaceScale()));
+		ConfigureGallery(page);
+		if(page->cellCount) {
+			page->list->DeleteCell(0,0,page->cellCount);
+			page->list->InsertCell(0,0,page->cellCount);
+			FocusEntry(page,anchor,ui::ListView::FOCUS_ALIGN_TYPE_HEAD);
+		}
+		return;
+	}
 	m_focusedButton = NULL;
 	for (uint32_t i = 0; i < m_markRequests.size(); ++i) m_markRequests[i].button = NULL;
 	DestroyPageList(page);
@@ -1207,8 +1608,10 @@ void BrowserMenu::EnsurePageLayout(BrowserPage *page, bool rebuild)
 	if (page->cellCount > 0)
 	{
 		page->list->InsertCell(0, 0, page->cellCount);
-		if (page->focused >= 0)
-			page->list->SetFocus(0, page->focused, ui::ListView::FOCUS_ALIGN_TYPE_CENTER, NULL);
+		if (rebuild)
+			FocusEntry(page, anchor, ui::ListView::FOCUS_ALIGN_TYPE_HEAD);
+		else if (page->focused >= 0)
+			FocusEntry(page, page->focused, ui::ListView::FOCUS_ALIGN_TYPE_CENTER);
 	}
 	page->list->SetActivate(page->loaded);
 }
@@ -1416,6 +1819,7 @@ void BrowserMenu::CommitLoad(BrowserPage *page, fs::EntryList *fresh, int32_t re
 	for (uint32_t i = 0; i < page->all.size(); ++i)
 		page->all.at(i)->marked = markedNames.count(page->all.at(i)->name.c_str()) != 0;
 	page->entries = page->all;
+	ConfigureGallery(page);
 	page->focused = -1;
 
 	if (!m_pages.empty() && page == m_pages.back() && !m_focusAfterRefresh.empty())
@@ -1435,10 +1839,9 @@ void BrowserMenu::CommitLoad(BrowserPage *page, fs::EntryList *fresh, int32_t re
 	}
 	else if (!page->entries.empty())
 	{
-		page->cellCount = page->entries.size();
+		page->cellCount = page->gallery?fm_gallery_rows(page->entries.size()):page->entries.size();
 		page->list->InsertCell(0, 0, page->cellCount);
-		if (page->focused >= 0)
-			page->list->SetFocus(0, page->focused, ui::ListView::FOCUS_ALIGN_TYPE_CENTER, NULL);
+		FocusEntry(page, page->focused >= 0 ? page->focused : 0, ui::ListView::FOCUS_ALIGN_TYPE_HEAD);
 	}
 	if (!m_pages.empty() && page == m_pages.back())
 	{
@@ -1487,6 +1890,7 @@ intrusive_ptr<graph::Surface> BrowserMenu::VpkIcon(const paf::string &path, cons
 			m_vpkIcons[i].lastUsed = ++m_vpkIconClock;
 			return m_vpkIcons[i].tex;
 		}
+	if(sceKernelGetProcessTimeWide()<m_vpkIconRetryAt)return intrusive_ptr<graph::Surface>();
 	// A fast scroll must not enqueue hundreds of archive reads, bubble renders
 	// and UI texture decodes ahead of the currently displayed rows.
 	unsigned pending = 0;
@@ -1527,13 +1931,15 @@ void BrowserMenu::CommitVpkIcon(uint64_t key, const void *png, uint32_t size)
 		CachedVpkIcon &icon = m_vpkIcons[i];
 		if (icon.key != key) continue;
 		icon.pending = false;
+		TrimVpkIcons(fm_memory_cache_limit(fm_memory_surface_free()));
 		if (png && size)
 		{
 			int32_t res = -1;
 			auto file = MemFile::Open(const_cast<void *>(png), size, &res);
 			if (res == SCE_PAF_OK)
-				icon.tex = graph::Surface::Load(gutil::GetDefaultSurfacePool(), (common::SharedPtr<File> &)file);
+				icon.tex = fmgraph::LoadImageBuffer(const_cast<void *>(png),size,1024ull*1024);
 		}
+		if(!icon.tex.get() && png && size){icon.key=0;icon.lastUsed=0;m_vpkIconRetryAt=sceKernelGetProcessTimeWide()+2000000ULL;}
 		if (!icon.tex.get() || !settings::Get().showVpkIcons) return;
 		// GetListItem can refer to a placeholder until the next scroll. Bind the
 		// decoded texture to every matching live button, including initial cells
@@ -1556,6 +1962,12 @@ void BrowserMenu::CommitVpkIcon(uint64_t key, const void *png, uint32_t size)
 
 void BrowserMenu::PumpVpkIcons()
 {
+	if(!m_root->IsActivated()||m_operationRunning)return;
+	TrimVpkIcons(fm_memory_cache_limit(fm_memory_surface_free()));
+	if(!m_pages.empty() && (Top()->gallery || settings::Get().showMusicCovers || settings::Get().showImagePreviews) && Top()->loaded){
+		BrowserPage *page=Top();
+		for(uint32_t i=0;i<page->liveRows.size();++i){ui::Widget *b=page->liveRows[i];int id=(int)b->GetName().GetIDHash();if(id>=0&&id<(int)page->entries.size())SetRowIcon(page,id,b);}
+	}
 	if (m_pages.empty() || !settings::Get().showVpkIcons) return;
 	BrowserPage *page = Top();
 	if (!page->loaded || page->archiveRoot || fs::IsRootStyle(page->path)) return;
@@ -1586,7 +1998,18 @@ void BrowserMenu::ApplyRowHighlight(BrowserPage *page, int32_t index, ui::Widget
 	ui::Widget *selection = button->GetParent() ? button->GetParent()->FindChild(plane_list_item_selection) : NULL;
 	if (selection)
 	{
-		selection->Hide(common::transition::Type_Reset);
+        if(!m_selectionMask.get()){
+            unsigned char pixels[256*32*4];
+            for(unsigned y=0;y<32;++y)for(unsigned x=0;x<256;++x){unsigned at=(y*256+x)*4;pixels[at]=pixels[at+1]=pixels[at+2]=255;pixels[at+3]=fm_selection_alpha(x,y,256,32);}
+            m_selectionMask=new graph::Surface(gutil::GetDefaultSurfacePool(),256,32,ImageMode_RGBA8888,ImageOrder_Linear,1,1,false);
+            if(m_selectionMask.get()&&m_selectionMask->Copy(0,pixels,ImageOrder_Linear,256*4,0)<0)m_selectionMask.clear();
+        }
+        if(m_selectionMask.get())selection->SetTexture(m_selectionMask);
+        selection->SetSize(page->gallery?220.0f:836.0f,page->gallery?150.0f:k_rowFile*settings::InterfaceScale()-4.0f,0);
+		const bool active=marked || m_optionTarget==index;
+        if(active)selection->Show(common::transition::Type_Reset);
+        else selection->Hide(common::transition::Type_Reset);
+        selection->SetColor(0.20f,0.40f,0.70f,active?0.24f:0.0f);
 	}
 	ui::CheckBox *check = static_cast<ui::CheckBox *>(button->FindChild(check_box_file_selection));
 	if (check) {
@@ -1596,7 +2019,7 @@ void BrowserMenu::ApplyRowHighlight(BrowserPage *page, int32_t index, ui::Widget
 		// Display only: the full row handles touch, pad and long press. It must
 		// never toggle its own state independently of the entry model.
 		check->SetActivate(false);
-		check->SetCheck(marked, 0.0f, false);
+		check->SetCheck(marked,0.0f,false);
 		if (selecting) check->Show(common::transition::Type_Reset);
 		else check->Hide(common::transition::Type_Reset);
 	}
@@ -1606,7 +2029,22 @@ void BrowserMenu::ApplyRowHighlight(BrowserPage *page, int32_t index, ui::Widget
 
 void BrowserMenu::StartRowSelection(ListViewCb::StartParam &param)
 {
-	ui::Widget *button = param.list_item->FindChild(image_button_list_item);
+    for(auto*page:m_pages)if(page->list==param.list_view&&page->gallery){
+        auto*host=param.list_item->FindChild(button_gallery_row);if(!host)return;param.list_item->SetName(param.cell_index);
+        for(unsigned col=0;col<4&&col+1<(unsigned)param.list_item->GetChildrenNum();++col){
+            auto*tile=param.list_item->GetChild(col+1);auto*button=GalleryTileButton(tile);if(!button)continue;
+            unsigned index=fm_gallery_entry(param.cell_index,col);
+            bool rebound=button->GetName().GetIDHash()!=index;button->SetName(index);
+            if(rebound&&index<page->entries.size()){auto*art=button->FindChild(plane_gallery_thumbnail);if(art)art->SetTexture(Icon(IconFor(page->entries[index],page->path)));}
+            if(index>=page->entries.size()){tile->Hide(common::transition::Type_Reset);ForgetRow(button);continue;}
+            tile->Show(common::transition::Type_Reset);FillFileItem(button,page->entries[index]);SetRowIcon(page,index,button);
+            bool found=false;for(auto*row:page->liveRows)if(row==button)found=true;if(!found)page->liveRows.push_back(button);
+            ApplyRowHighlight(page,index,button);
+        }
+        PaintGalleryCursor(page);return;
+    }
+
+	ui::Widget *button = GalleryTileButton(param.list_item);
 	if (!button) return;
 	for (uint32_t i = 0; i < m_pages.size(); ++i)
 	{
@@ -1628,9 +2066,12 @@ void BrowserMenu::StartRowSelection(ListViewCb::StartParam &param)
 
 void BrowserMenu::StopRowSelection(ui::ListItem *item)
 {
+    if(auto*host=item->FindChild(button_gallery_row)){
+        for(unsigned col=1;col<(unsigned)item->GetChildrenNum();++col){auto*button=GalleryTileButton(item->GetChild(col));if(button)ForgetRow(button);}return;
+    }
 	ui::Widget *selection = item->FindChild(plane_list_item_selection);
 	if (selection) selection->SetColor(0.20f, 0.58f, 1.0f, 0.0f);
-	ui::Widget *button = item->FindChild(image_button_list_item);
+	ui::Widget *button = GalleryTileButton(item);
 	if (!button) return;
 	if (m_focusedButton == button) m_focusedButton = NULL;
 	for (uint32_t i = 0; i < m_markRequests.size(); ++i) if (m_markRequests[i].button == button) m_markRequests[i].button = NULL;
@@ -1790,12 +2231,15 @@ bool BrowserMenu::VolumeBusy(const char *path, void *userdata)
 
 void BrowserMenu::ApplySettings()
 {
+	const bool openImages=settings::TakeBackgroundFolderRequest();
+    const bool openCustomAssets=settings::TakeCustomAssetFolderRequest();
+	const int asset=settings::TakeAssetThemeRequest();
 	theme::ApplyBackground(m_background);
 	if (!m_pages.empty())
 	{
 		BrowserPage *current = Top();
 		const bool native = settings::Get().navigation3D == settings::Navigation_Native;
-		if (native != (current->frame == current->list))
+		if (native != (current->frame == current->list) || current->interfaceMode != settings::Get().interfaceMode)
 		{
 			CloseSearchForNavigation();
 			m_navigationStarted = 0;
@@ -1811,6 +2255,14 @@ void BrowserMenu::ApplySettings()
 	}
 	if (!m_pages.empty() && Top()->loaded) Refresh();
 	if (m_pages.size() > 1) ReloadRoot();
+	if(openImages){PushPage(FM_CUSTOM_BACKGROUND_DIR);return;}
+    if(openCustomAssets){int result=theme::EnsureCustomAssetFolder();if(result<0)dialog::OpenError(g_appPlugin,result);else PushPage(FM_CUSTOM_ASSET_DIR);return;}
+	if(asset>=0 && (uint32_t)asset<theme::AssetCount() && !m_operationRunning){
+		m_themeAsset=asset;
+		sceIoMkdir("ux0:Downloads",0777);
+		m_opTargetDir=fs::Join("ux0:Downloads",fs::UniqueName("ux0:Downloads",common::FormatString("FileManager-%s.vpk",theme::AssetName(asset))));
+		StartOperation(Op_ThemeVpk);
+	}
 }
 
 void BrowserMenu::OnPreviewChanged()
@@ -1822,6 +2274,9 @@ void BrowserMenu::OnPreviewChanged()
 
 void BrowserMenu::OpenPreview(int32_t index)
 {
+	TrimVpkIcons(0);
+	// Keep gallery bindings and cache consistent while the preview is open.
+	fm_memory_sample("preview-open");
 	BrowserPage *page = Top();
 	paf::vector<paf::string> paths;
 	int32_t start = 0;
@@ -1837,11 +2292,101 @@ void BrowserMenu::OpenPreview(int32_t index)
 			paths.push_back(fs::Join(page->path, entry->name));
 		}
 	}
-	new PreviewMenu(m_root, paths, start,
-		[](void *user) { reinterpret_cast<BrowserMenu *>(user)->OnPreviewChanged(); }, this);
+    FmPreviewOrigin origin={0,-150,102,70};
+    ResolvePreviewOrigin(paths.at(start),&origin);
+    new PreviewMenu(m_root,paths,start,
+        [](void *user){reinterpret_cast<BrowserMenu*>(user)->OnPreviewChanged();},this,&origin,
+        [](const paf::string &path,FmPreviewOrigin *target,void *user){
+            return reinterpret_cast<BrowserMenu*>(user)->ResolvePreviewOrigin(path,target);
+        });
 }
 
-ui::ListItem *BrowserMenu::CreateListItem(ui::listview::ItemFactory::CreateParam &param)
+
+bool BrowserMenu::ResolvePreviewOrigin(const paf::string &path,FmPreviewOrigin *origin){
+    if(!origin||m_pages.empty())return false;
+    auto*page=Top();
+    for(unsigned index=0;index<page->entries.size();++index){
+        auto*entry=page->entries[index];
+        if(strcmp(fs::Join(page->path,entry->name).c_str(),path.c_str()))continue;
+        const float density=settings::InterfaceScale();
+        *origin=FmPreviewOrigin{-420.0f+61.0f*density,RowCenterY(page,index),102.0f*density,70.0f*density};
+        auto*button=EntryButton(page,index);
+        if(button){const auto*row=button->UpdateMatrix();const auto*base=m_root->UpdateMatrix();
+            if(row&&base)origin->y=row->translation_y()-base->translation_y();}
+        if(page->gallery){
+            origin->x=-360.0f+240.0f*(index%4);origin->y+=16.0f;origin->width=180;origin->height=112;
+            if(button)if(auto*art=button->FindChild(plane_gallery_thumbnail))if(auto*size=art->GetSize(0)){
+                origin->width=size->x();origin->height=size->y();}
+        }
+        return true;
+    }
+    return false;
+}
+
+bool BrowserMenu::IsGalleryList(ui::ListView*list) const{for(auto*page:m_pages)if(page->list==list)return page->gallery;return false;}
+ui::Widget *BrowserMenu::EntryButton(const BrowserPage*page,int index) const{
+    if(!page||index<0||index>=(int)page->entries.size())return NULL;
+    for(auto*button:page->liveRows)if((int)button->GetName().GetIDHash()==index)return button;
+    auto*item=page->list->GetListItem(0,page->gallery?fm_gallery_cell(index):index);if(!item)return NULL;
+    if(!page->gallery)return GalleryTileButton(item);
+    unsigned slot=(index%4)+1;
+    return slot<(unsigned)item->GetChildrenNum()?GalleryTileButton(item->GetChild(slot)):NULL;
+}
+void BrowserMenu::PaintGalleryCursor(BrowserPage*page){
+    for(auto*button:page->liveRows){
+        auto*tile=button->GetParent();auto*item=tile?tile->GetParent():NULL;
+        auto*host=item?item->FindChild(button_gallery_row):NULL;if(!host)continue;
+        unsigned index=button->GetName().GetIDHash();
+        unsigned row=item->GetName().GetIDHash();
+        unsigned col=page->focused>=0 && (unsigned)page->focused/4==row?page->focused%4:0;
+        float anchor=-360.0f+240.0f*col;
+        host->SetSize(224,154,0);host->SetPos(anchor,0,0);
+        tile->SetPos(-360.0f+240.0f*(index%4),0,0);
+        if(auto*cursor=tile->FindChild(plane_gallery_cursor))cursor->Hide(common::transition::Type_Reset);
+        if(!m_pages.empty()&&Top()==page&&(int)index==page->focused)m_focusedButton=button;
+    }
+}
+void BrowserMenu::FocusEntry(BrowserPage*page,int index,ui::ListView::FocusAlignType align){
+    if(!page||index<0||index>=(int)page->entries.size())return;
+    page->focused=index;
+    if(page->gallery)PaintGalleryCursor(page);
+    page->list->SetFocus(0,page->gallery?fm_gallery_cell(index):index,align,NULL);
+    if(page->gallery)PaintGalleryCursor(page);
+}
+void BrowserMenu::GalleryRowFocus(ui::Widget*host,bool decide){
+    if(m_pages.empty()||!Top()->gallery||!Top()->loaded||Top()->entries.empty())return;
+    auto*page=Top();auto*owner=host;while(owner&&owner!=page->list)owner=owner->GetParent();if(!owner)return;
+    if(decide){auto*button=EntryButton(page,page->focused);if(button)OnItemDecide(button);return;}
+    unsigned row=host->GetParent()->GetName().GetIDHash(),col=page->focused>=0?page->focused%4:0;
+    unsigned index=fm_gallery_entry(row,col);if(index>=page->entries.size())index=page->entries.size()-1;
+    page->focused=index;PaintGalleryCursor(page);
+    if(decide){auto*button=EntryButton(page,index);if(button)OnItemDecide(button);}
+}
+ui::ListItem *BrowserMenu::CreateListItem(ui::listview::ItemFactory::CreateParam &param){
+    BrowserPage*page=NULL;for(auto*current:m_pages)if(current->list==param.list_view){page=current;break;}
+    if(!page||!page->gallery||!param.list_view->GetName().GetIDHash())return static_cast<ui::ListItem*>(CreateEntryWidget(param));
+    if(param.cell_index<0||(unsigned)param.cell_index>=fm_gallery_rows(page->entries.size()))return new ui::ListItem(param.parent,0);
+    Plugin::TemplateOpenParam open;int before=param.parent->GetChildrenNum();g_appPlugin->TemplateOpen(param.parent,template_gallery_row,open);
+    if(param.parent->GetChildrenNum()<=before)return new ui::ListItem(param.parent,0);
+    auto*item=static_cast<ui::ListItem*>(param.parent->GetChild(before));auto*host=item->FindChild(button_gallery_row);if(!host)return item;item->SetName(param.cell_index);
+    for(unsigned col=0;col<4;++col){auto child=param;unsigned index=fm_gallery_entry(param.cell_index,col);child.parent=item;
+        child.cell_index=index<page->entries.size()?index:page->entries.size()-1;
+        auto*tile=CreateEntryWidget(child);if(!tile)break;tile->SetName(0x70000000u+col);tile->SetPos(-360.0f+240.0f*col,0,0);
+        auto*button=GalleryTileButton(tile);if(!button){tile->Hide(common::transition::Type_Reset);break;}button->SetName(index);
+        if(index>=page->entries.size()){tile->Hide(common::transition::Type_Reset);ForgetRow(button);}
+    }
+    host->AddEventCallback(ui::Handler::CB_FOCUS_IN,[](int32_t,ui::Handler*self,ui::Event*,void*user){static_cast<BrowserMenu*>(user)->GalleryRowFocus(static_cast<ui::Widget*>(self),false);},this);
+    host->AddEventCallback(ui::Button::CB_BTN_DECIDE,[](int32_t,ui::Handler*self,ui::Event*,void*user){static_cast<BrowserMenu*>(user)->GalleryRowFocus(static_cast<ui::Widget*>(self),true);},this);
+    const int directions[]={ui::Handler::CB_FOCUS_UP,ui::Handler::CB_FOCUS_DOWN,ui::Handler::CB_FOCUS_LEFT,ui::Handler::CB_FOCUS_RIGHT};
+    for(int direction:directions)host->AddEventCallback(direction,[](int32_t type,ui::Handler*self,ui::Event*event,void*user){
+        event->Consume();event->Term();int delta=type==ui::Handler::CB_FOCUS_UP?-4:type==ui::Handler::CB_FOCUS_DOWN?4:type==ui::Handler::CB_FOCUS_LEFT?-1:1;
+        auto*menu=static_cast<BrowserMenu*>(user);if(menu->m_pages.empty())return;
+        menu->NavigateGallery(NULL,delta);
+    },this);
+    return item;
+}
+
+ui::Widget *BrowserMenu::CreateEntryWidget(ui::listview::ItemFactory::CreateParam &param)
 {
 	Plugin::TemplateOpenParam tmpParam;
 
@@ -1872,15 +2417,33 @@ ui::ListItem *BrowserMenu::CreateListItem(ui::listview::ItemFactory::CreateParam
 	const bool rootStyle = fs::IsRootStyle(page->path);
 
 	ui::Widget *targetRoot = param.parent;
-	g_appPlugin->TemplateOpen(targetRoot, rootStyle ? template_list_item_device : template_list_item_file, tmpParam);
+    int before=targetRoot->GetChildrenNum();
+	g_appPlugin->TemplateOpen(targetRoot, rootStyle ? template_list_item_device : page->gallery ? template_gallery_tile : template_list_item_file, tmpParam);
+	if(targetRoot->GetChildrenNum()<=before)return page->gallery?NULL:new ui::ListItem(param.parent,0);
 	ui::Widget *item = targetRoot->GetChild(targetRoot->GetChildrenNum() - 1);
 
 	ui::Widget *button = item->FindChild(image_button_list_item);
+    if(!button)return page->gallery?NULL:item;
 	button->SetName(param.cell_index);
 
+	const float density = settings::InterfaceScale();
 	const float rowH = rootStyle ? k_rowRoot : k_rowFile;
-	item->SetSize(960.0f, rowH, 0.0f);
-	button->SetSize(840.0f, rowH, 0.0f);
+	item->SetSize(960.0f, rowH * density, 0.0f);
+	ui::Widget *rowArrow=item->FindChild(plane_context_row_arrow);if(rowArrow)rowArrow->Hide(common::transition::Type_Reset);
+	// Scale the row contents as a unit, retaining the full physical width.
+	button->SetSize(840.0f / density, rowH, 0.0f);
+	button->SetScale(density, density, 1.0f);
+	ui::Widget *context=button->FindChild(button_file_context);
+	if(context){
+		context->SetSize(48.0f/density,48.0f,0.0f);
+		context->SetPos(310.0f/density,0,0);
+		context->FindChild(text_file_context)->SetString(L"...");
+		context->AddEventCallback(ui::Button::CB_BTN_DECIDE,[](int32_t,ui::Handler *self,ui::Event*,void *data){
+			BrowserMenu *menu=static_cast<BrowserMenu*>(data);
+			menu->OnItemFocus(static_cast<ui::Widget*>(self)->GetParent());
+			menu->OnOptions(Options_Files);
+		},this);
+	}
 
 	if (rootStyle)
 	{
@@ -1889,8 +2452,10 @@ ui::ListItem *BrowserMenu::CreateListItem(ui::listview::ItemFactory::CreateParam
 	else
 	{
 		FillFileItem(button, entry);
-		button->FindChild(text_list_item_name)->SetSize(530.0f, 34.0f, 0.0f);
-		button->FindChild(text_list_item_info)->SetSize(530.0f, 26.0f, 0.0f);
+		button->FindChild(text_list_item_name)->SetSize(648.0f / density - 118.0f, 34.0f, 0.0f);
+		button->FindChild(text_list_item_info)->SetSize(648.0f / density - 118.0f, 26.0f, 0.0f);
+		ui::Widget *check = button->FindChild(check_box_file_selection);
+		if (check) check->SetPos(374.0f / density, 0.0f, 0.0f);
 		page->liveRows.push_back(button);
 		ApplyRowHighlight(page, param.cell_index, button);
 	}
@@ -1904,17 +2469,31 @@ ui::ListItem *BrowserMenu::CreateListItem(ui::listview::ItemFactory::CreateParam
 	if (vpk && !page->archiveRoot && settings::Get().showVpkIcons)
 		tex = VpkIcon(fs::Join(page->path, entry->name), *entry);
 	if (!tex.get()) tex = Icon(page->opened == param.cell_index ? tex_ui_parent : IconFor(entry, page->path));
-	if (tex.get())
+	if(!page->archiveRoot&&!entry->isDir&&settings::Get().showMusicCovers&&musicSupported(entry->name.c_str())&&ThumbnailVisible(page,button)){
+        auto cover=Thumbnail(fs::Join(page->path,entry->name),*entry);
+        if(cover.get())tex=cover;
+    }
+	if (tex.get()&&!page->gallery)
 	{
 		button->SetTexture(tex);
 	}
-	if (vpk)
+	if(page->gallery){
+		item->SetSize(240.0f,166.0f,0);item->FindChild(plane_gallery_cursor)->Hide(common::transition::Type_Reset);button->SetSize(224.0f,154.0f,0);button->SetScale(1,1,1);
+		button->FindChild(text_list_item_name)->SetSize(208.0f,28.0f,0);
+
+		ui::Widget *check=button->FindChild(check_box_file_selection);if(check)check->SetPos(84.0f,52.0f,0);
+        button->FindChild(plane_gallery_thumbnail)->SetTexture(Icon(IconFor(entry,page->path)));
+		SetRowIcon(page,param.cell_index,button);
+	}
+	if (vpk && !page->gallery)
 	{
 		math::v3 iconSize;
 		float iconValues[4] = { 122.4f, 84.0f, 0.0f, 0.0f };
 		memcpy(&iconSize, iconValues, sizeof(iconSize));
 		static_cast<ui::ImageButton *>(button)->SetTextureSize(iconSize);
 	}
+
+    if(!page->gallery&&!entry->isDir&&entry->kind==fs::Kind_Image)SetRowIcon(page,param.cell_index,button);
 
 	button->AddEventCallback(ui::Button::CB_BTN_DECIDE,
 	[](int32_t type, ui::Handler *self, ui::Event *e, void *userdata)
@@ -1948,7 +2527,7 @@ ui::ListItem *BrowserMenu::CreateListItem(ui::listview::ItemFactory::CreateParam
 		static_cast<BrowserMenu *>(userdata)->BeginRowTouch(static_cast<ui::Widget *>(self));
 	}, this);
 
-	return static_cast<ui::ListItem *>(item);
+	return item;
 }
 
 // ------------------------------------------------------------------ input
@@ -2048,7 +2627,7 @@ void BrowserMenu::JumpTo(bool end)
 		return;
 	}
 	int32_t index = end ? (int32_t)page->entries.size() - 1 : 0;
-	page->list->SetFocus(0, index, end ? ui::ListView::FOCUS_ALIGN_TYPE_TAIL : ui::ListView::FOCUS_ALIGN_TYPE_HEAD, NULL);
+	FocusEntry(page,index,end?ui::ListView::FOCUS_ALIGN_TYPE_TAIL:ui::ListView::FOCUS_ALIGN_TYPE_HEAD);
 	page->focused = index;
 }
 
@@ -2099,13 +2678,13 @@ void BrowserMenu::FilterSearch(bool finishEditing)
 		}
 	}
 	page->focused = -1;
-	page->cellCount = page->entries.size();
+	page->cellCount = page->gallery?fm_gallery_rows(page->entries.size()):page->entries.size();
 	if (page->cellCount > 0)
 	{
 		page->list->InsertCell(0, 0, page->cellCount);
 		// Always display search results starting at their first row,
 		// even when the original folder was scrolled far down.
-		page->list->SetFocus(0, 0, ui::ListView::FOCUS_ALIGN_TYPE_HEAD, NULL);
+		FocusEntry(page, 0, ui::ListView::FOCUS_ALIGN_TYPE_HEAD);
 		page->focused = 0;
 		m_emptyText->Hide(common::transition::Type_Reset);
 	}
@@ -2137,11 +2716,13 @@ void BrowserMenu::OnItemFocus(ui::Widget *wdg)
 	{
 		Top()->focused = idx;
 		m_focusedButton = wdg;
+		if(Top()->gallery)PaintGalleryCursor(Top());
 	}
 }
 
 void BrowserMenu::OnItemDecide(ui::Widget *wdg)
 {
+	if(m_optionsPending)return;
 	if (m_pages.empty() || !wdg || !Top()->loaded) return;
 	if (m_longPressButton == wdg) { m_longPressButton = NULL; return; }
 	BrowserPage *page = Top();
@@ -2231,7 +2812,7 @@ void BrowserMenu::ApplyItemDecide(int32_t index)
 		if (result >= 0) PushPage(opened, false, true);
 		else dialog::OpenError(g_appPlugin, result);
 	}
-	else if (IsArchive(entry))
+	else if (IsArchive(entry) && entry->kind!=fs::Kind_Vpk)
 	{
 		if (!PrepareArchiveExtraction(opened)) return;
 		InfoMenu *menu = new InfoMenu(m_root, InfoMenu::Mode_Archive, opened, entry, OnArchiveAnswerCb, this);
@@ -2410,12 +2991,17 @@ void BrowserMenu::UpdateSelectionToolbar(BrowserPage *page)
 			anyMarked = page->entries.at(i)->marked;
 	if (anyMarked) m_selectionBar->Show(common::transition::Type_Reset);
 	else m_selectionBar->Hide(common::transition::Type_Reset);
-	if (page && page->selectionSpace != anyMarked)
+	const bool pasteAvailable=page && !fs::IsRootStyle(page->path) && !page->archiveRoot && !m_clipboard.empty() && !anyMarked;
+	ui::Widget *paste=m_root->FindChild(button_paste_clipboard_page_browser);
+	ui::Widget *cancel=m_root->FindChild(button_cancel_clipboard_page_browser);
+    if(pasteAvailable){paste->Show(common::transition::Type_Reset);cancel->Show(common::transition::Type_Reset);}
+    else{paste->Hide(common::transition::Type_Reset);cancel->Hide(common::transition::Type_Reset);}
+	const bool reserve=anyMarked||pasteAvailable;
+	if (page && page->selectionSpace != reserve)
 	{
-		page->selectionSpace = anyMarked;
+		page->selectionSpace = reserve;
 		UpdateListViewport(page);
-		if (anyMarked && page->focused >= 0 && page->focused < (int32_t)page->entries.size())
-			page->list->SetFocus(0, page->focused, ui::ListView::FOCUS_ALIGN_TYPE_CENTER, NULL);
+
 	}
 	m_selectionAllButton->SetString(g_appPlugin->GetString(AllSelected(page) ? msg_deselect_all : msg_select_all));
 	const bool archive = page && page->archiveRoot;
@@ -2519,101 +3105,92 @@ void BrowserMenu::OpenOptionMenu(OptionGroup group)
 		markedTarget = entry;
 		if (entry->kind == fs::Kind_Vpk && !entry->isDir) ++markedVpks;
 	}
-	if (hasTarget)
+	if (hasTarget && (group==Options_Files || group==Options_Tools))
 	{
 		m_optionTarget = page->focused;
 		HighlightOptionTarget(true);
 	}
 
 	m_optionActions.clear();
-	const bool singleTarget = target && !anyMarked;
+	const bool singleTarget = target && markedCount<=1 && (!anyMarked || target->marked);
 	const bool special = target && (target->target == fs::k_systemPath ||
 		target->target == fs::k_ftpPath || target->target == fs::k_recentPath);
 	m_installFolderPath.clear();
 	const fs::Entry *folderTarget = markedCount == 1 ? markedTarget : !anyMarked ? target : NULL;
 	if (!atRoot && !inArchive && folderTarget && folderTarget->isDir) {
 		paf::string path = folderTarget->target.empty() ? fs::Join(page->path, folderTarget->name) : folderTarget->target;
-		if (HasAppSfo(path)) m_installFolderPath = path;
+		if (fm_folder_install_allowed(path.c_str()) && HasAppSfo(path)) m_installFolderPath = path;
 	}
 	// Also offer installation while browsing inside an extracted app folder.
-	if (!atRoot && !inArchive && !anyMarked && m_installFolderPath.empty() && HasAppSfo(page->path))
+	if (!atRoot && !inArchive && !anyMarked && m_installFolderPath.empty() &&
+		fm_folder_install_allowed(page->path.c_str()) && HasAppSfo(page->path))
 		m_installFolderPath = page->path;
 	const bool appFolder = !m_installFolderPath.empty();
 	switch (group)
 	{
 	case Options_Main:
-		if (inArchive)
-		{
-			if (target || anyMarked) m_optionActions.push_back(Action_ExtractArchiveMembers);
-		}
-		else
-		{
-			if (!atRoot && !m_operationRunning && markedVpks)
-				m_optionActions.push_back(markedVpks == 1 ? Action_InstallMarked : Action_InstallQueue);
-			else if (appFolder) m_optionActions.push_back(Action_InstallFolder);
-			else if (singleTarget && IsArchive(target)) m_optionActions.push_back(Action_Extract);
-			else if (!atRoot && singleTarget && IsExportableMedia(target)) m_optionActions.push_back(Action_ExportMedia);
-			if (page->path == "ux0:") m_optionActions.push_back(Action_RefreshLiveArea);
-			if (!atRoot && !m_clipboard.empty()) m_optionActions.push_back(Action_Paste);
-			if (m_undoType != Undo_None) m_optionActions.push_back(Action_Undo);
-		}
-		m_optionActions.push_back(Action_FileOptions);
-		if (!inArchive) m_optionActions.push_back(Action_Connections);
+		if(!atRoot && !inArchive)m_optionActions.push_back(Action_NewFolder);
+		m_optionActions.push_back(Action_Connections);
+		m_optionActions.push_back(Action_Sort);
+		if(!atRoot && !inArchive && !m_clipboard.empty() && !m_operationRunning)
+			m_optionActions.push_back(Action_Paste);
+		if(!m_clipboard.empty()&&!m_operationRunning)m_optionActions.push_back(Action_CancelClipboard);
+        {FmMediaSelection counts={};for(auto*e:page->all)fm_media_selection_add(&counts,MediaType(e));
+        if(!atRoot&&!inArchive&&fm_media_selection_gallery(&counts,1))m_optionActions.push_back(Action_ToggleGallery);}
 		m_optionActions.push_back(Action_Settings);
 		break;
-
 	case Options_Files:
-		if (inArchive)
-		{
-			if (target || anyMarked) m_optionActions.push_back(Action_ExtractArchiveMembers);
-			if (anyMarked) m_optionActions.push_back(Action_ClearSelection);
-		}
-		else if (!atRoot)
-		{
-			if (appFolder && !m_operationRunning) m_optionActions.push_back(Action_InstallFolder);
-			if (!m_clipboard.empty()) m_optionActions.push_back(Action_Paste);
-			if (target || anyMarked)
-			{
+	case Options_Tools:
+		if(inArchive) {
+			if(target||anyMarked)m_optionActions.push_back(Action_ExtractArchiveMembers);
+		} else if(!atRoot && (target||anyMarked)) {
+			if(singleTarget&&target->kind==fs::Kind_Vpk){
+				m_optionActions.push_back(Action_InstallMarked);
+				m_optionActions.push_back(Action_BrowseArchive);
+				m_optionActions.push_back(Action_Extract);
+				m_optionActions.push_back(Action_CompressZip);
 				m_optionActions.push_back(Action_Copy);
 				m_optionActions.push_back(Action_Move);
 				m_optionActions.push_back(Action_Delete);
+				m_optionActions.push_back(Action_Rename);
+				m_optionActions.push_back(Action_Info);
+				break;
 			}
-			if (singleTarget) m_optionActions.push_back(Action_Rename);
-			m_optionActions.push_back(Action_NewFolder);
-			if (anyMarked) m_optionActions.push_back(Action_ClearSelection);
-		}
-		else if (target && target->isShortcut) m_optionActions.push_back(Action_RemoveShortcut);
-		m_optionActions.push_back(Action_FileTools);
-		m_optionActions.push_back(Action_QuickBack);
-		break;
-
-	case Options_Tools:
-		if (!inArchive && singleTarget && !special)
-		{
+			{paf::string image;paf::vector<paf::string> songs;if(MergeSelection(&image,&songs))m_optionActions.push_back(Action_MergeCover);}
+			m_optionActions.push_back(Action_Copy);
+			m_optionActions.push_back(Action_Move);
+			m_optionActions.push_back(Action_Delete);
+			if(singleTarget)m_optionActions.push_back(Action_Rename);
+			if(singleTarget && target->isDir)m_optionActions.push_back(target->isShortcut?Action_RemoveShortcut:Action_AddShortcut);
+			if(singleTarget && !target->isDir && fm_audio_tags_supported(fs::Join(page->path,target->name).c_str()))m_optionActions.push_back(Action_EditAudioTags);
+			m_optionActions.push_back(Action_CompressZip);
+			if(markedVpks || (singleTarget&&target->kind==fs::Kind_Vpk))m_optionActions.push_back(markedVpks>1?Action_InstallQueue:Action_InstallMarked);
+			else if(appFolder)m_optionActions.push_back(Action_InstallFolder);
+			if(singleTarget&&target->kind==fs::Kind_Vpk)m_optionActions.push_back(Action_BrowseArchive);
+			if(singleTarget&&IsArchive(target))m_optionActions.push_back(Action_Extract);
+			else if(singleTarget&&IsExportableMedia(target))m_optionActions.push_back(Action_ExportMedia);
+		} else if(target && !special) {
 			m_optionActions.push_back(Action_Info);
-			if (!target->isDir)
-			{
-				m_optionActions.push_back(Action_Sha1);
-				const paf::string path = atRoot ? target->target : fs::Join(page->path, target->name);
-				if (!psarcContainsPath(path.c_str())) m_optionActions.push_back(Action_HexViewer);
-			}
-			if (!atRoot && !target->isShortcut) m_optionActions.push_back(Action_AddShortcut);
-			if (!atRoot && target->isDir && pfsIsProtectedContainer(page->logicalPath.c_str()))
-				m_optionActions.push_back(Action_Decrypt);
+			if(target->isShortcut && target->isDir)m_optionActions.push_back(Action_RemoveShortcut);
+			if(target->target=="ux0:"||page->path=="ux0:")m_optionActions.push_back(Action_RefreshLiveArea);
 		}
-		if (!atRoot && !inArchive && (target || anyMarked)) m_optionActions.push_back(Action_CompressZip);
-		if (appFolder && page->path == "ux0:app")
-			m_optionActions.push_back(Action_RefreshLiveArea);
-		m_optionActions.push_back(Action_Sort);
-		m_optionActions.push_back(Action_ToolsBack);
+		if(appFolder && page->path=="ux0:app")m_optionActions.push_back(Action_RefreshLiveArea);
+		if(!atRoot && !inArchive && singleTarget)m_optionActions.push_back(Action_Info);
 		break;
-
 	case Options_Connections:
 		m_optionActions.push_back(Action_Ftp);
 		m_optionActions.push_back(Action_Qr);
 		m_optionActions.push_back(Action_QuickBack);
+		break;
 	}
 
+	if ((group==Options_Files || group==Options_Tools) &&
+		!atRoot && !inArchive && !m_clipboard.empty() && !m_operationRunning)
+		m_optionActions.push_back(Action_Paste);
+	if((group==Options_Files||group==Options_Tools)&&!m_clipboard.empty()&&!m_operationRunning)m_optionActions.push_back(Action_CancelClipboard);
+	if(group==Options_Files||group==Options_Tools){
+		for(uint32_t i=0;i<m_optionActions.size();++i)if(m_optionActions[i]==Action_Info){m_optionActions.erase(m_optionActions.begin()+i);m_optionActions.push_back(Action_Info);break;}
+	}
 	static const uint32_t k_labels[] = {
 		msg_opt_select, msg_opt_clear_selection, msg_opt_copy, msg_opt_move, msg_opt_paste,
 		msg_opt_delete, msg_opt_rename, msg_opt_new_folder, msg_opt_info, msg_opt_settings,
@@ -2629,7 +3206,12 @@ void BrowserMenu::OpenOptionMenu(OptionGroup group)
 		OptionMenu::Button bt;
 		const Action action = m_optionActions.at(i);
 		uint32_t label;
-		if (action == Action_ExtractArchiveMembers) label = msg_archive_extract_selection;
+		if(action==Action_CancelClipboard)label=msg_cancel_clipboard;
+		else if (action == Action_ExtractArchiveMembers) label = msg_archive_extract_selection;
+		else if(action==Action_EditAudioTags)label=msg_edit_audio_tags;
+		else if(action==Action_MergeCover)label=msg_merge_cover;
+        else if(action==Action_ToggleGallery)label=page->gallery?msg_gallery_as_list:msg_gallery_as_grid;
+		else if(action==Action_BrowseArchive)label=msg_open;
 		else if (action == Action_HexViewer) label = msg_diag_hex;
 		else if (action == Action_FileTools) label = msg_quick_tools;
 		else if (action == Action_Connections) label = msg_quick_connections;
@@ -2639,8 +3221,15 @@ void BrowserMenu::OpenOptionMenu(OptionGroup group)
 		buttons.push_back(bt);
 	}
 
-	OptionMenu *menu = OptionMenu::Create(g_appPlugin, m_root, &buttons,
-		group == Options_Main ? 0xd098335eu : page_option_menu_sub);
+	OptionMenu::Origin origin={-180.0f,0.0f};
+	const OptionMenu::Origin *anchor=NULL;
+	if((group==Options_Files || group==Options_Tools) && hasTarget) {
+		origin.y=RowCenterY(page,page->focused);anchor=&origin;
+		origin.userdata=this;
+		origin.nativeTail=[](void *v,float x,bool shown){static_cast<BrowserMenu*>(v)->SetNativeContextTail(x,shown);};
+	}
+	OptionMenu *menu = OptionMenu::Create(g_appPlugin,m_root,&buttons,
+		group==Options_Main?0xd098335eu:page_option_menu_sub,0,anchor);
 	if (!menu)
 	{
 		HighlightOptionTarget(false);
@@ -2654,9 +3243,8 @@ void BrowserMenu::HighlightOptionTarget(bool highlighted)
 	BrowserPage *page = Top();
 	const int32_t index = m_optionTarget;
 	if (!highlighted) m_optionTarget = -1;
-	ui::ListItem *item = page->list->GetListItem(0, index);
-	if (!item) return;
-	ui::Widget *button = item->FindChild(image_button_list_item);
+	ui::Widget *button=EntryButton(page,index);
+    if(!highlighted&&button&&button->GetParent()){auto*arrow=button->GetParent()->FindChild(plane_context_row_arrow);if(arrow)arrow->Hide(common::transition::Type_Reset);}
 	if (!button || (int32_t)button->GetName().GetIDHash() != index) return;
 	if (!highlighted)
 	{
@@ -2664,7 +3252,8 @@ void BrowserMenu::HighlightOptionTarget(bool highlighted)
 		ApplyRowHighlight(page, index, button);
 		return;
 	}
-	button->SetColor(0.72f, 0.38f, 0.92f, 1.0f);
+	button->SetColor(1,1,1,1);
+    ApplyRowHighlight(page,index,button);
 }
 
 void BrowserMenu::OpenSortMenu()
@@ -2699,22 +3288,36 @@ void BrowserMenu::OnOption(int32_t index)
 
 void BrowserMenu::CollectSelection(paf::vector<paf::string> *out)
 {
+	if (m_pages.empty()) return;
 	BrowserPage *page = Top();
-	for (uint32_t i = 0; i < page->entries.size(); i++)
+	// Selection belongs to the complete folder model, including filtered rows.
+	// Project queued input so a delete/copy issued in the same frame cannot
+	// snapshot only the marks whose deferred callbacks have already run.
+	for (uint32_t i = 0; i < page->all.size(); ++i)
 	{
-		if (page->entries.at(i)->marked)
-		{
-			out->push_back(fs::Join(page->path, page->entries.at(i)->name));
-		}
+		fs::Entry *entry = page->all.at(i);
+		bool marked = entry->marked;
+		for (uint32_t r = 0; r < m_markRequests.size(); ++r)
+			if (m_markRequests[r].page == page && m_markRequests[r].entry == entry &&
+				m_markRequests[r].index >= 0 && m_markRequests[r].index < (int32_t)page->entries.size() &&
+				page->entries.at(m_markRequests[r].index) == entry)
+				marked = !marked;
+		if (marked) out->push_back(fs::Join(page->path, entry->name));
 	}
 	if (out->empty() && page->focused >= 0 && page->focused < (int32_t)page->entries.size())
-	{
 		out->push_back(fs::Join(page->path, page->entries.at(page->focused)->name));
-	}
+}
+void BrowserMenu::ClearSelectionModel()
+{
+	if (m_pages.empty()) return;
+	m_markRequests.clear();
+	BrowserPage *page=Top();
+	for(uint32_t i=0;i<page->all.size();++i)page->all.at(i)->marked=false;
 }
 
 void BrowserMenu::SetClipboard(bool isMove)
 {
+	if (m_operationRunning) return;
 	m_clipboard.clear();
 	CollectSelection(&m_clipboard);
 	m_clipboardIsMove = isMove;
@@ -2737,27 +3340,176 @@ namespace {
 	}
 }
 
+int32_t BrowserMenu::QueueVpkBackground(const paf::string &path,const char *expectedTitle,const char *customTitle,bool selfUpdate,bool deferred,uint32_t *queuedToken)
+{
+		uint64_t phaseStarted=sceKernelGetProcessTimeWide();
+		auto logPreparation=[&](const char *phase,int code) {
+			char label[96];snprintf(label,sizeof(label),"prepare-%s-ms",phase);
+			const uint64_t now=sceKernelGetProcessTimeWide();
+			BackgroundInstallLog(label,(int)((now-phaseStarted)/1000));
+			BackgroundInstallLog(phase,code);phaseStarted=now;
+		};
+		int32_t result = EnsureBackgroundInstaller();
+		logPreparation("service",result);
+		if (result < 0) { return result; }
+		const bool residentCopy=s_residentSnapshot && fm_source_path_physical(path.c_str());
+		FmSourceProof requestedProof={};
+		FmInstallJob job = {};
+		job.magic = FM_QUEUE_MAGIC; job.version = 2; job.task_id = residentCopy?FM_LOCAL_SOURCE_TASK_ID:FM_LOCAL_TASK_ID;
+		bool receiptWritten=false,publishAttempted=false,shortStage=false;uint64_t unpackedTotal=0;
+		job.token = (uint32_t)sceKernelGetSystemTimeWide();
+		sceIoMkdir(FM_QUEUE_ROOT, 0777);
+		char root[192], stage[192];
+		for (unsigned attempt = 0; attempt < 32; ++attempt, ++job.token) {
+			fm_queue_path(root, sizeof(root), job.token, "");
+			result = sceIoMkdir(root, 0777);
+			if (result >= 0 || (uint32_t)result != SCE_ERROR_ERRNO_EEXIST) break;
+		}
+		if (result < 0) { return result; }
+		fm_queue_path(stage, sizeof(stage), job.token, "package");
+		SceIoStat sourceStat;
+		result = sceIoGetstat(path.c_str(), &sourceStat);
+		job.source_size = result >= 0 ? sourceStat.st_size : 0;
+		if(result>=0 && residentCopy){
+			result=fm_source_proof_file(path.c_str(),&requestedProof,malloc,free);
+			if(result>=0 && requestedProof.size!=job.source_size)result=(int)0x80010016;
+			logPreparation("capture-source-proof",result);
+		}
+		if (result >= 0) {
+			int64_t unpacked = archiveTotalSize(path.c_str());
+			if(unpacked>=0)unpackedTotal=(uint64_t)unpacked;
+			uint64_t capacity = 0, available = 0;
+			result = unpacked < 0 ? (int32_t)unpacked : sceAppMgrGetDevInfo("ux0:", &capacity, &available);
+			if (result >= 0 && (job.source_size > UINT64_MAX - (uint64_t)unpacked - 8 * 1024 * 1024 ||
+				available < job.source_size + (uint64_t)unpacked + 8 * 1024 * 1024)) result = (int32_t)0x8001001c;
+		}
+		logPreparation("space-before-copy",result);
+		uint64_t value = 0;
+		FileProcessParam param = { &value, 64 * 1024 * 1024, OnProgress, IsCancelled };
+		// Persist ownership before the first copied byte. PREPARING.result holds
+		// the producer PID; only a proven-absent producer can be recovered.
+		if (result >= 0) {
+			job.state = FM_QUEUE_PREPARING;
+			job.result = sceKernelGetProcessId();
+			strncpy(job.titleid, expectedTitle, sizeof(job.titleid)-1);
+			if(residentCopy)strncpy(job.source_path,path.c_str(),sizeof(job.source_path)-1);
+			else fm_queue_path(job.source_path,sizeof(job.source_path),job.token,"source.vpk");
+			result = job.result > 0 ? fm_queue_write(&job) : (int)0x80010016;
+			logPreparation("persist-producer",result);
+		}
+		if(result>=0){
+			sceIoMkdir(FM_BG_DIR "/tmp",0777);
+			result=fm_queue_enable_short_stage(job.token);
+			if(result>=0){
+				fm_queue_path(stage,sizeof(stage),job.token,"package");
+				SceIoStat existing={};int stat=sceIoGetstat(stage,&existing);
+				if(stat>=0)result=(int)0x80010011;
+				else if((uint32_t)stat!=0x80010002u)result=stat;
+				else shortStage=true;
+			}
+			logPreparation("short-stage",result);
+		}
+		// New residents capture a proved local source without a foreground copy.
+		// Legacy residents retain the existing fully private staging path.
+		if(result>=0 && residentCopy){
+			result=prepareVpkMetadata(job.source_path,&param,job.titleid,customTitle,&job.sfo_crc32);
+			logPreparation("prepare-metadata",result);
+			if(result>0 && !IsCancelled()){
+				FmSourceProof after={};result=fm_source_proof_file(job.source_path,&after,malloc,free);
+				if(result>=0&&!fm_source_proof_equal(&requestedProof,&after))result=(int)0x80010016;
+				if(result>=0)result=fm_queue_write_proof(job.token,&requestedProof);
+				logPreparation("save-source-proof",result);
+				if(result>=0)result=1;
+			}
+		} else if (result >= 0) {
+			fm_queue_path(job.source_path,sizeof(job.source_path),job.token,"source.vpk");
+			param.max=job.source_size?job.source_size:1;
+			result=copyFile(path.c_str(),job.source_path,&param);
+			logPreparation("copy-private-vpk",result);
+			if(result>0){
+				SceIoStat copied={};result=sceIoGetstat(job.source_path,&copied);
+				if(result>=0&&(copied.st_size<0||(uint64_t)copied.st_size!=job.source_size))result=(int)0x80010016;
+				// The final atomic QUEUED write syncs the snapshot, prepared
+				// metadata and receipt together before this app may exit.
+				if(result>=0){
+					int64_t unpacked=archiveTotalSize(job.source_path);if(unpacked>=0)unpackedTotal=(uint64_t)unpacked;uint64_t capacity=0,available=0;
+					result=unpacked<0?(int)unpacked:sceAppMgrGetDevInfo("ux0:",&capacity,&available);
+					if(result>=0&&available<(uint64_t)unpacked+8*1024*1024)result=(int)0x8001001c;
+				}
+				logPreparation("validate-private-vpk",result);
+				value=0;param.max=64*1024*1024;
+				if(result>=0)result = prepareVpkMetadata(job.source_path, &param, job.titleid,
+					customTitle, &job.sfo_crc32);
+				logPreparation("prepare-metadata",result);
+			}
+		}
+		if (result > 0 && !IsCancelled()) {
+			if (strcmp(job.titleid,expectedTitle) ||
+				(selfUpdate) != (!strcmp(job.titleid, FM_BG_APP_TITLEID))) result = (int32_t)0x80010016;
+			else result = sceIoRename(FM_PACKAGE_DIR, stage);
+			logPreparation("verify-id-and-stage",result);
+			if (result >= 0) {
+				SfoInfo info = {};
+				char sfo[256]; snprintf(sfo, sizeof(sfo), "%s/sce_sys/param.sfo", stage);
+				result = readSfoInfo(sfo, &info);
+				strncpy(job.title, info.title, sizeof(job.title) - 1);
+				job.state = FM_QUEUE_PREPARING;
+				// The initial PREPARING record already owns this staging tree.
+				// Publish its completed metadata only in the final QUEUED record.
+				logPreparation("read-prepared-sfo",result);
+			}
+			if(result>=0){
+				const int progressResult=fm_queue_write_unpacked(job.token,unpackedTotal);
+				logPreparation("save-unpacked-size",progressResult);
+				// This is only a percentage denominator. The resident extractor
+				// already supports its absence; never reject a validated VPK for it.
+			}
+			if (result >= 0 && selfUpdate) {
+				result = fmWriteUpdateReceipt(job.token, stage);receiptWritten=result>=0;
+				logPreparation("save-self-update-receipt",result);
+			}
+			if (result >= 0) {job.state=deferred?FM_QUEUE_PREPARING:FM_QUEUE_QUEUED;job.result=deferred?sceKernelGetProcessId():0;publishAttempted=true;result=fm_queue_write(&job);}
+			logPreparation("publish-local-queue",result);
+			if (result >= 0) result = 1;
+		} else if (IsCancelled()) result = 0;
+		if (result <= 0 && !publishAttempted) {
+			if(receiptWritten)fmArchiveUpdateReceipt();
+			if(shortStage)removePath(stage,NULL);
+			if (job.task_id >= 0) {
+				int cancelled = fm_bgdl_cancel(job.task_id);
+				BackgroundInstallLog("cancel-native-task", cancelled);
+				job.state = FM_QUEUE_ERROR; job.result = result; fm_queue_write(&job);
+				if (cancelled >= 0) removePath(root, NULL);
+			} else removePath(root, NULL);
+			removePath(FM_PACKAGE_DIR, NULL);
+		}
+		if(result<=0&&publishAttempted)BackgroundInstallLog("local-publication-uncertain-preserved",result);
+		BackgroundInstallLog(result==0?"cancel-local-preparation":"queue-local-install", result > 0 ? (int)job.token : result);
+        if(result>0&&queuedToken)*queuedToken=job.token;
+		return result;
+}
+
+int32_t fmCheckBackgroundInstaller() { return EnsureBackgroundInstaller(); }
+
 void BrowserMenu::OnInstallAnswer(bool accepted)
 {
 	if (!accepted || m_opSources.empty()) return;
 	char titleid[12] = {};
 	const int result = readVpkTitleId(m_opSources.at(0).c_str(), titleid);
 	if (result < 0) { dialog::OpenError(g_appPlugin, result); return; }
+	if (m_installConfirmedTitleId.empty() || strcmp(titleid,m_installConfirmedTitleId.c_str())) { dialog::OpenError(g_appPlugin, (int)0x80010016); return; }
 	if (!strcmp(titleid, FM_BG_APP_TITLEID))
 	{
 		StartOperation(Op_SelfUpdate);
 		return;
 	}
 
-	SceIoStat stat;
-	memset(&stat, 0, sizeof(stat));
-	if (sceIoGetstat(m_opSources.at(0).c_str(), &stat) >= 0 &&
-		stat.st_size > 100LL * 1024LL * 1024LL)
-	{
-		new NoticeMenu(m_root, msg_bg_install_title, msg_bg_install_question,
-			msg_bg_install_button, msg_bg_install_now, OnBackgroundInstallChoiceCb, this);
-		return;
-	}
+    SceIoStat stat={};
+    int checked=sceIoGetstat(m_opSources.at(0).c_str(),&stat);
+    if(checked<0 || stat.st_size<0){dialog::OpenError(g_appPlugin,checked<0?checked:(int)0x80010016);return;}
+    if(fm_install_in_livearea(settings::Get().vpkLiveArea,stat.st_size,0)) {
+        StartBackgroundInstall();return;
+    }
 	StartOperation(Op_Install);
 }
 
@@ -2776,21 +3528,22 @@ void BrowserMenu::OpenVpkInstallInfo(BrowserPage *page, int32_t index, const paf
 	const InfoMenu::IconOrigin *start = NULL;
 	if (page && settings::Get().showVpkIcons)
 	{
-		ui::ListItem *item = page->list->GetListItem(0, index);
-		ui::Widget *button = item ? item->FindChild(image_button_list_item) : NULL;
+		ui::Widget *button=EntryButton(page,index);
 		if (button)
 		{
 			// The left-aligned ImageButton draws the 122.4-px icon box with a
 			// margin of 10 px inside its 840-px row. Its center is the bubble's.
-			const float offset = -420.0f + 10.0f + 122.4f * 0.5f;
-			const math::v4 center = button->GetPosCenter(0, m_root, math::v4(0.0f, 0.0f, 0.0f, 0.0f));
-			origin = { center.x() + offset, center.y(), 84.0f / 120.0f };
+			const float density = settings::InterfaceScale();
+			const float offset = -420.0f + (10.0f + 122.4f * 0.5f) * density;
+			const math::v4 center(0.0f,RowCenterY(page,index),0.0f,0.0f);
+			origin = { center.x() + offset, center.y(), 84.0f / 120.0f * density };
 			if (origin.x >= -480.0f && origin.x <= 480.0f && origin.y >= -272.0f && origin.y <= 272.0f)
 				start = &origin;
 		}
 	}
 	InfoMenu *menu = new InfoMenu(m_root, InfoMenu::Mode_Install, path, entry, OnInstallAnswerCb, this, start);
 	if (!menu) return;
+	m_installConfirmedTitleId = menu->GetInstallTitleId();
 	menu->SetInstallTitleCallback([](const paf::string &title, void *userdata)
 	{
 		static_cast<BrowserMenu *>(userdata)->m_installCustomTitle = title;
@@ -2863,9 +3616,10 @@ void BrowserMenu::DoAction(Action action)
 	if (page->archiveRoot)
 	{
 		if (action == Action_Copy) action = Action_ExtractArchiveMembers;
-		if (action != Action_ExtractArchiveMembers && action != Action_ClearSelection &&
+		if (action != Action_ExtractArchiveMembers && action != Action_ClearSelection && action != Action_CancelClipboard &&
 			action != Action_Select && action != Action_Settings && action != Action_Sort &&
 			action != Action_FileOptions && action != Action_FileTools &&
+		action != Action_Connections && action != Action_Ftp && action != Action_Qr &&
 			action != Action_QuickBack && action != Action_ToolsBack && action != Action_SortBack &&
 			action != Action_SortDate && action != Action_SortName && action != Action_SortType &&
 			action != Action_SortSize) return;
@@ -2915,6 +3669,9 @@ void BrowserMenu::DoAction(Action action)
 				if (first < 0) first = i;
 				m_opSources.push_back(fs::Join(page->path, entry->name));
 			}
+			if (m_opSources.empty() && page->focused>=0 && page->focused<(int)page->entries.size() && page->entries.at(page->focused)->kind==fs::Kind_Vpk) {
+				first=page->focused;m_opSources.push_back(fs::Join(page->path,page->entries.at(first)->name));
+			}
 			if (m_opSources.size() == 1)
 			{
 				OpenVpkInstallInfo(page, first, m_opSources.at(0));
@@ -2924,7 +3681,7 @@ void BrowserMenu::DoAction(Action action)
 				paf::string pattern;
 				common::Utf16ToUtf8(g_appPlugin->GetString(msg_install_queue_confirm), &pattern);
 				m_pending = Pending_ConfirmInstallQueue;
-				dialog::OpenTwoButton(g_appPlugin, g_appPlugin->GetString(msg_install_all),
+				dialog::OpenTwoButton(g_appPlugin, g_appPlugin->GetString(msg_install_batch),
 					ToWide(common::FormatString(pattern.c_str(), (unsigned)m_opSources.size())).c_str(),
 					msg_install_button, msg_cancel);
 			}
@@ -2940,6 +3697,7 @@ void BrowserMenu::DoAction(Action action)
 		// OnMarkToggle for each row, but its pending guard processed only
 		// the first mark and left the remaining files selected.
 		if (m_selectAllPending || !page->loaded) break;
+		ClearSelectionModel();
 		m_selectAllPending = true;
 		m_selectAllPage = page;
 		DeferCall([](void *userdata)
@@ -2950,8 +3708,7 @@ void BrowserMenu::DoAction(Action action)
 			menu->m_selectAllPage = NULL;
 			if (menu->m_pages.empty() || menu->Top() != page || !page->loaded)
 				return;
-			for (uint32_t i = 0; i < page->entries.size(); ++i)
-				page->entries.at(i)->marked = false;
+
 			menu->RepaintVisibleRows(page, page->list);
 			menu->UpdateSelectionToolbar(page);
 		}, this);
@@ -2962,18 +3719,31 @@ void BrowserMenu::DoAction(Action action)
 		// Capture all source paths first, then return to normal navigation so
 		// the user can choose the destination folder for Paste.
 		SetClipboard(action == Action_Move);
+		ClearSelectionModel();
 		for (uint32_t i = 0; i < page->entries.size(); ++i)
 		{
-			page->entries.at(i)->marked = false;
-			ui::ListItem *item = page->list->GetListItem(0, i);
-			if (!item) continue;
-			ui::Widget *button = item->FindChild(image_button_list_item);
+			/* All model entries were cleared above; repaint visible rows only. */
+			ui::Widget *button=EntryButton(page,i);
 			if (button) ApplyRowHighlight(page, i, button);
 		}
 		UpdateSelectionToolbar(page);
 		break;
 
+    case Action_ToggleGallery:
+        if(m_operationRunning)break;
+        page->galleryOverride=page->gallery?0:1;
+        {int focus=page->focused;bool space=page->selectionSpace;m_focusedButton=NULL;
+        DestroyPageList(page);CreatePageList(page);page->selectionSpace=space;UpdateListViewport(page);
+        page->cellCount=page->gallery?(page->entries.size()+3)/4:page->entries.size();
+        page->list->InsertCell(0,0,page->cellCount);page->focused=focus;FocusEntry(page,focus,ui::ListView::FOCUS_ALIGN_TYPE_CENTER);UpdateSelectionToolbar(page);}
+        break;
+	case Action_CancelClipboard:
+		if(m_operationRunning)break;
+		m_clipboard.clear();m_clipboardIsMove=false;UpdateSelectionToolbar(page);
+		break;
+
 	case Action_Paste:
+		if (m_clipboard.empty() || fs::IsRootStyle(page->path) || page->archiveRoot) break;
 		m_opSources = m_clipboard;
 		m_opTargetDir = page->path;
 		StartOperation(m_clipboardIsMove ? Op_Move : Op_Copy);
@@ -2983,7 +3753,10 @@ void BrowserMenu::DoAction(Action action)
 		m_opSources.clear();
 		CollectSelection(&m_opSources);
 		if (dialog::OpenDelete(g_appPlugin, m_root, m_opSources))
+		{
+			m_deletePending = m_opSources;
 			m_pending = Pending_ConfirmDelete;
+		}
 		break;
 
 	case Action_Rename:
@@ -3008,20 +3781,19 @@ void BrowserMenu::DoAction(Action action)
 			if (IsArchive(entry) && PrepareArchiveExtraction(path)) StartOperation(Op_Extract);
 		}
 		break;
+	case Action_BrowseArchive:
+		if(page->focused>=0 && page->focused<(int)page->entries.size())PushPage(fs::Join(page->path,page->entries.at(page->focused)->name),false,false,true);
+		break;
 
 	case Action_CompressZip:
 		m_opSources.clear();
 		CollectSelection(&m_opSources);
 		if (!m_opSources.empty())
 		{
-			const char *path = m_opSources.at(0).c_str();
-			const char *slash = strrchr(path, '/');
-			paf::string suggested = slash ? slash + 1 : path;
-			const char *dot = strrchr(suggested.c_str(), '.');
-			if (dot) suggested = paf::string(suggested.c_str(), dot - suggested.c_str());
-			suggested += ".zip";
-			m_inputAction = Action_CompressZip;
-			new TextInput(m_root, g_appPlugin->GetString(msg_opt_compress_zip), ToWide(suggested), OnInputDone, this);
+			paf::vector<OptionMenu::Button> buttons;
+			const uint32_t labels[]={msg_format_zip,msg_format_7z,msg_format_vpk,msg_cancel};
+			for(uint32_t label:labels){OptionMenu::Button b;b.label=g_appPlugin->GetString(label);buttons.push_back(b);}
+			OptionMenu::Create(g_appPlugin,m_root,&buttons,page_option_menu_sub,2);
 		}
 		break;
 
@@ -3042,13 +3814,14 @@ void BrowserMenu::DoAction(Action action)
 			m_opSources.push_back("ux0:app");
 			StartOperation(Op_RefreshLiveArea);
 		}
-		else if (action == Action_InstallFolder && !m_installFolderPath.empty())
+		else if (action == Action_InstallFolder && !m_installFolderPath.empty() &&
+			fm_folder_install_allowed(m_installFolderPath.c_str()))
 		{
 			m_opSources.clear();
 			m_opSources.push_back(m_installFolderPath);
 			StartOperation(Op_InstallFolder);
 		}
-		else if (page->focused >= 0)
+		else if (action == Action_RefreshLiveArea && page->focused >= 0)
 		{
 			m_opSources.clear();
 			m_opSources.push_back(fs::Join(page->path, page->entries.at(page->focused)->name));
@@ -3081,16 +3854,25 @@ void BrowserMenu::DoAction(Action action)
 		break;
 
 	case Action_SortBack:
-		OpenOptionMenu(Options_Tools);
+		OpenOptionMenu(Options_Main);
 		break;
 
 	case Action_AddShortcut:
-		if (page->focused >= 0)
+		if (page->focused >= 0 && page->entries.at(page->focused)->isDir)
 		{
 			shortcuts::Add(fs::Join(page->path, page->entries.at(page->focused)->name));
 			SetRowIcon(page, page->focused);
 			ReloadRoot();
 		}
+		break;
+
+	case Action_MergeCover:
+		m_opSources.clear();if(MergeSelection(&m_mergeImage,&m_opSources))StartOperation(Op_MergeCover);
+		break;
+
+	case Action_EditAudioTags:
+		if(page->focused>=0 && !page->entries.at(page->focused)->isDir)
+			AudioTagsMenu::Open(m_root,fs::Join(page->path,page->entries.at(page->focused)->name));
 		break;
 
 	case Action_RemoveShortcut:
@@ -3158,6 +3940,21 @@ void BrowserMenu::DoAction(Action action)
 	}
 }
 
+void BrowserMenu::ChooseArchiveFormat(int32_t index)
+{
+	if(index<0||index>2||m_opSources.empty())return;
+	if(index==FM_ARCHIVE_VPK && (m_opSources.size()!=1||!HasAppSfo(m_opSources[0]))){
+		dialog::OpenOk(g_appPlugin,g_appPlugin->GetString(msg_opt_compress_zip),g_appPlugin->GetString(msg_vpk_folder_required));return;
+	}
+	m_archiveFormat=index;
+	const char *path=m_opSources[0].c_str(),*slash=strrchr(path,'/'),*colon=strrchr(path,':');
+	paf::string name=slash?slash+1:colon?colon+1:path;
+	const char *dot=strrchr(name.c_str(),'.');if(dot)name=paf::string(name.c_str(),dot-name.c_str());
+	name+=index==FM_ARCHIVE_7Z?".7z":index==FM_ARCHIVE_VPK?".vpk":".zip";
+	m_inputAction=Action_CompressZip;
+	new TextInput(m_root,g_appPlugin->GetString(msg_opt_compress_zip),ToWide(name),OnInputDone,this);
+}
+
 void BrowserMenu::OnNameEntered(const paf::wstring &text)
 {
 	if (text.empty())
@@ -3177,8 +3974,8 @@ void BrowserMenu::OnNameEntered(const paf::wstring &text)
 	int32_t ret;
 	if (m_inputAction == Action_CompressZip)
 	{
-		if (name.length() < 4 || strcasecmp(name.c_str() + name.length() - 4, ".zip") != 0)
-			name += ".zip";
+		const char *ext=m_archiveFormat==FM_ARCHIVE_7Z?".7z":m_archiveFormat==FM_ARCHIVE_VPK?".vpk":".zip";
+		const size_t len=strlen(ext);if(name.length()<len||strcasecmp(name.c_str()+name.length()-len,ext))name+=ext;
 		m_opTargetDir = fs::Join(page->path, name);
 		SceIoStat existing;
 		if (sceIoGetstat(m_opTargetDir.c_str(), &existing) >= 0)
@@ -3221,6 +4018,9 @@ void BrowserMenu::RenameTo(const paf::string &requestedName)
 {
 	if (m_pages.empty() || !Top()->loaded) return;
 	BrowserPage *page = Top();
+	if(fm_queue_source_busy(fs::Join(page->path,m_inputTarget).c_str())){
+		new NoticeMenu(m_root,msg_bg_install_title,msg_bg_source_busy,msg_ok,0,NULL,NULL);return;
+	}
 	const paf::string name = fs::UniqueName(page->path, requestedName);
 	const paf::string oldPath = fs::Join(page->path, m_inputTarget);
 	const paf::string newPath = fs::Join(page->path, name);
@@ -3284,7 +4084,29 @@ void BrowserMenu::RunInfo()
 
 void BrowserMenu::StartOperation(int32_t type)
 {
+    if(m_operationRunning)return;
+	TrimVpkIcons(0);
+	fm_memory_sample("operation-open");
 	if (m_operationRunning) return;
+	if (type==Op_InstallFolder && (m_opSources.size()!=1 ||
+		!fm_folder_install_allowed(m_opSources[0].c_str()))) return;
+	if(type==Op_Delete || type==Op_Move){
+		for(uint32_t i=0;i<m_opSources.size();++i)if(fm_queue_source_busy(m_opSources.at(i).c_str())){
+			new NoticeMenu(m_root,msg_bg_install_title,msg_bg_source_busy,msg_ok,0,NULL,NULL);return;
+		}
+	}
+	// Every entry point, including the explicit LiveArea action, must use the
+	// self-update handoff when the package belongs to the running application.
+	if (type == Op_InstallBackground && m_installConfirmedTitleId == FM_BG_APP_TITLEID)
+		type = Op_SelfUpdate;
+    if(type==Op_Install||type==Op_InstallQueue||type==Op_InstallBackground||type==Op_SelfUpdate||type==Op_InstallFolder||type==Op_RefreshLiveArea){
+        int active=BackgroundQueueActive();
+        if(active!=0){
+            if(active<0)dialog::OpenError(g_appPlugin,active);
+            else dialog::OpenOk(g_appPlugin,g_appPlugin->GetString(msg_bg_install_title),g_appPlugin->GetString(msg_install_queue_busy));
+            return;
+        }
+    }
 	if ((type == Op_Install || type == Op_InstallQueue || type == Op_InstallFolder ||
 		type == Op_InstallBackground || type == Op_SelfUpdate || type == Op_RefreshLiveArea) && BackgroundInstallBusy())
 	{
@@ -3294,19 +4116,24 @@ void BrowserMenu::StartOperation(int32_t type)
 		return;
 	}
 	uint32_t title = msg_deleting;
+	if(type==Op_InstallBackground)title=msg_bg_processing;
 	if (type == Op_Copy) title = msg_copying;
 	else if (type == Op_Move) title = msg_moving;
-	else if (type == Op_Install || type == Op_InstallBackground || type == Op_InstallFolder || type == Op_InstallQueue) title = msg_installing;
+	else if (type == Op_Install || type == Op_InstallFolder || type == Op_InstallQueue) title = msg_installing;
 	else if (type == Op_Sha1) title = msg_calc_sha1;
+	else if(type==Op_MergeCover)title=msg_merging_cover;
 	else if (type == Op_Extract) title = msg_extracting;
-	else if (type == Op_CreateZip) title = msg_compressing;
+	else if (type == Op_CreateZip || type==Op_ThemeVpk) title = type==Op_ThemeVpk||m_archiveFormat==FM_ARCHIVE_VPK?msg_compressing_vpk:m_archiveFormat==FM_ARCHIVE_7Z?msg_compressing_7z:msg_compressing;
 	else if (type == Op_ExportMedia) title = msg_exporting_media;
 	else if (type == Op_RefreshLiveArea) title = msg_refreshing_livearea;
-	else if (type == Op_SelfUpdate) title = msg_self_update_title;
+	else if (type == Op_SelfUpdate) title = msg_bg_processing;
 
 	m_opType = type;
 	m_operationSummary.clear();
 	m_operationRunning = true;
+	m_installDimmed = false;
+	m_installDimStarted = (type==Op_Install || type==Op_InstallQueue ||
+		type==Op_InstallBackground || type==Op_SelfUpdate) ? sceKernelGetProcessTimeWide() : 0;
 	const bool backgroundInstall = type == Op_InstallFolder;
 	m_pending = backgroundInstall ? Pending_None : Pending_Operation;
 	s_cancel = false;
@@ -3332,32 +4159,62 @@ void BrowserMenu::StartOperation(int32_t type)
 		const bool renamed = type != Op_InstallFolder && !m_installCustomTitle.empty();
 		progressText += ToWide(renamed ? m_installCustomTitle.c_str() : (slash ? slash + 1 : path));
 	}
-	if (!backgroundInstall)
-		dialog::OpenProgress(g_appPlugin, NULL, progressText.c_str());
-	if (type == Op_Install && !m_opSources.empty())
-	{
-		VpkInfo info;
-		memset(&info, 0, sizeof(info));
-		if (readVpkInfo(m_opSources.at(0).c_str(), &info) >= 0 && info.icon)
-		{
-			void *bubble = NULL;
-			uint32_t bubbleSize = 0;
-			if (makeBubblePng(info.icon, info.iconSize, &bubble, &bubbleSize) >= 0)
-			{
-				int32_t res = -1;
-				common::SharedPtr<MemFile> file = MemFile::Open(bubble, bubbleSize, &res);
-				if (res == SCE_PAF_OK)
-					dialog::SetProgressIcon(graph::Surface::Load(gutil::GetDefaultSurfacePool(), (common::SharedPtr<File> &)file));
-				free(bubble);
-			}
-			free(info.icon);
-		}
+	if (!backgroundInstall){
+		if(m_installDimStarted && !m_opSources.empty()){
+			dialog::OpenProgress(g_appPlugin,g_appPlugin->GetString(title),L"",true);
+		}else dialog::OpenProgress(g_appPlugin, NULL, progressText.c_str());
 	}
-	Enqueue(new CallJob(this, &BrowserMenu::RunOperation));
+	if (!backgroundInstall && m_installDimStarted && type != Op_InstallQueue && !m_opSources.empty())
+	{
+		const char *path=m_opSources[0].c_str(),*slash=strrchr(path,'/');
+		VpkInfo info={};auto bubble=InstallBubble(path,&info,type==Op_InstallFolder);
+		char details[64];fm_install_app_details(details,sizeof(details),info.titleid,info.version);
+		const char *custom=(type==Op_Install || type==Op_InstallBackground)?m_installCustomTitle.c_str():NULL;
+		const paf::wstring name=ToWide(fm_install_app_name(info.title,custom,slash?slash+1:path));
+		const paf::wstring meta=ToWide(details);
+		dialog::SetInstallItem(name.c_str(),bubble,meta.c_str());
+	}
+	int queued=Enqueue(new CallJob(this, &BrowserMenu::RunOperation));
+    if(queued<0)QueueFinishOperation(queued);
 }
 
 void BrowserMenu::RunOperation()
 {
+    fm_proto_log("operation-type",m_opType);
+    if(m_opType==Op_MergeCover){
+        uint32_t saved=0,failed=0;
+        for(uint32_t i=0;i<m_opSources.size()&&!IsCancelled();++i){
+            const char*path=m_opSources[i].c_str();
+            int r=FM_TAG_CONFLICT;
+            if(!(musicIsOpen()&&!strcasecmp(musicCurrentPath(),path))){struct Progress{uint64_t index,count;} progress={i,m_opSources.size()};
+                r=fm_audio_cover_write_progress(path,m_mergeImage.c_str(),&s_cancel,[](uint64_t value,uint64_t total,void*data){auto*p=static_cast<Progress*>(data);OnProgress(p->index*100+(total?value*95/total:0),p->count*100);},&progress);}
+            if(r==FM_TAG_OK)++saved;else ++failed;
+            OnProgress(i+1,m_opSources.size());
+        }
+        paf::string ok,bad;common::Utf16ToUtf8(g_appPlugin->GetString(msg_merge_done),&ok);common::Utf16ToUtf8(g_appPlugin->GetString(msg_merge_failed),&bad);
+        m_operationSummary=common::FormatString(ok.c_str(),saved);
+        if(failed)m_operationSummary+=paf::string("\n")+common::FormatString(bad.c_str(),failed);
+        QueueFinishOperation(IsCancelled()?0:1);return;
+    }
+	if(m_opType==Op_ThemeVpk){
+		const int ready=EnsureBackgroundInstaller();if(ready<0){QueueFinishOperation(ready);return;}
+		uint64_t total=0,value=0;uint32_t folders=0,files=0;
+		getPathInfo("app0:",&total,&folders,&files,NULL);
+		FileProcessParam param={&value,total?total:1,OnProgress,IsCancelled};
+		paf::string assets=paf::string("app0:resource/themes/")+theme::AssetName(m_themeAsset);
+        char stage[96]={};int result=1;
+        if(theme::IsCustomAsset(m_themeAsset)){
+            uint32_t token=(uint32_t)sceKernelGetSystemTimeWide();
+            for(unsigned attempt=0;attempt<32;++attempt){snprintf(stage,sizeof(stage),"ux0:fm-theme-%08x",token+attempt);result=sceIoMkdir(stage,0777);if(result>=0||(uint32_t)result!=SCE_ERROR_ERRNO_EEXIST)break;}
+            if(result<0){QueueFinishOperation(result);return;}
+            VpkAssetReport report={};result=prepareCustomThemeAssets(FM_CUSTOM_ASSET_DIR,stage,&report,&param);
+            if(result<0)m_operationSummary=paf::string(report.firstInvalid);
+            assets=stage;
+        }
+        if(result>0)result=archiveCreateThemeVpk(m_opTargetDir.c_str(),"app0:",assets.c_str(),&param);
+        if(stage[0])removePath(stage,NULL);
+		QueueFinishOperation(result);return;
+	}
 	if (m_opType == Op_Sha1)
 	{
 		const char *path = m_opSources.at(0).c_str();
@@ -3402,16 +4259,35 @@ void BrowserMenu::RunOperation()
 	{
 		const unsigned count = m_opSources.size();
 		unsigned installed = 0, failed = 0;
+        m_queueSent=0;m_queueSelfUpdate=false;
+        paf::vector<uint32_t> pending;
 		paf::string failures;
 		for (unsigned i = 0; i < count && !IsCancelled(); ++i)
 		{
 			const paf::string &path = m_opSources.at(i);
+			const char *slash=strrchr(path.c_str(),'/');
+			// Disk reads and PNG decoding stay outside the UI lock.
+			VpkInfo info={};intrusive_ptr<graph::Surface> bubble=InstallBubble(path.c_str(),&info);
+			if(IsCancelled())break;
+			const paf::wstring name=ToWide(fm_install_app_name(info.title,NULL,slash?slash+1:path.c_str()));
+			char details[64];fm_install_app_details(details,sizeof(details),info.titleid,info.version);
+			const paf::wstring meta=ToWide(details);
+			dialog::SetInstallItem(name.c_str(),bubble,meta.c_str());
+			dialog::SetProgress(0);
 			uint64_t value = 0;
-			FileProcessParam param = { &value, 1, NULL, IsCancelled };
+			int64_t total=archiveTotalSize(path.c_str());
+			FileProcessParam param = { &value, total>0?(uint64_t)total:1, OnProgress, IsCancelled };
 			char titleid[12] = {};
-			const int result = installVpk(path.c_str(), &param, titleid);
+			bool sent=false;uint32_t token=0;
+            int result=readVpkTitleId(path.c_str(),titleid);
+            SceIoStat packageStat={};
+            if(result>=0)result=sceIoGetstat(path.c_str(),&packageStat);
+            if(result>=0 && fm_install_in_livearea(settings::Get().vpkLiveArea,packageStat.st_size,!strcmp(titleid,FM_BG_APP_TITLEID))) {
+                result=QueueVpkBackground(path,titleid,"",!strcmp(titleid,FM_BG_APP_TITLEID),true,&token);
+                if(result>0){sent=true;pending.push_back(token);}
+            } else if(result>=0)result=installVpk(path.c_str(), &param, titleid);
 			if (!result) break;
-			if (result > 0) ++installed;
+			if (result > 0) {if(!sent)++installed;}
 			else
 			{
 				++failed;
@@ -3419,85 +4295,34 @@ void BrowserMenu::RunOperation()
 				if (failed <= 4)
 					failures += common::FormatString("\n%s (0x%08X)", slash ? slash + 1 : path.c_str(), (unsigned)result);
 			}
-			OnProgress(i + 1, count);
+			OnProgress(1,1);
 		}
+        // Do not let the resident promote the shared staging path while the
+        // batch is still preparing another VPK or installing a foreground item.
+        for(unsigned i=0;i<pending.size();++i){
+            FmInstallJob queued={};int r=fm_queue_read(pending.at(i),&queued);
+            if(r>=0 && (queued.state!=FM_QUEUE_PREPARING || queued.result!=sceKernelGetProcessId()))r=(int)0x80010016;
+            if(r>=0 && IsCancelled()){
+                char stage[192],root[192];fm_queue_path(stage,sizeof(stage),queued.token,"package");fm_queue_path(root,sizeof(root),queued.token,"");
+                int removed=removePath(stage,NULL);if(removed>=0)removed=removePath(root,NULL);
+                BackgroundInstallLog("cancel-unpublished-batch",removed);
+                if(!strcmp(queued.titleid,FM_BG_APP_TITLEID))fmArchiveUpdateReceipt();
+                continue;
+            }
+            if(r>=0){queued.state=FM_QUEUE_QUEUED;queued.result=0;r=fm_queue_write(&queued);}
+            if(r>=0){++m_queueSent;if(!strcmp(queued.titleid,FM_BG_APP_TITLEID))m_queueSelfUpdate=true;}
+            else {++failed;failures+=common::FormatString("\n%08X (0x%08X)",pending.at(i),(unsigned)r);}
+        }
 		m_queueInstalled = installed;
 		m_queueFailed = failed;
 		m_operationSummary = failures;
 		QueueFinishOperation(1);
 		return;
 	}
-	if (m_opType == Op_InstallBackground || m_opType == Op_SelfUpdate)
-	{
-		int32_t result = EnsureBackgroundInstaller();
-		if (result < 0) { QueueFinishOperation(result); return; }
-		FmInstallJob job = {};
-		job.magic = FM_QUEUE_MAGIC; job.version = 2; job.task_id = -1;
-		job.token = (uint32_t)sceKernelGetSystemTimeWide();
-		sceIoMkdir(FM_QUEUE_ROOT, 0777);
-		char root[192], source[192], stage[192], icon[256], url[128], filename[32];
-		for (unsigned attempt = 0; attempt < 32; ++attempt, ++job.token) {
-			fm_queue_path(root, sizeof(root), job.token, "");
-			result = sceIoMkdir(root, 0777);
-			if (result >= 0 || (uint32_t)result != SCE_ERROR_ERRNO_EEXIST) break;
-		}
-		if (result < 0) { QueueFinishOperation(result); return; }
-		fm_queue_path(source, sizeof(source), job.token, "source.vpk");
-		fm_queue_path(stage, sizeof(stage), job.token, "package");
-		SceIoStat sourceStat;
-		result = sceIoGetstat(m_opSources.at(0).c_str(), &sourceStat);
-		job.source_size = result >= 0 ? sourceStat.st_size : 0;
-		if (result >= 0) {
-			int64_t unpacked = archiveTotalSize(m_opSources.at(0).c_str());
-			uint64_t capacity = 0, available = 0;
-			result = unpacked < 0 ? (int32_t)unpacked : sceAppMgrGetDevInfo("ux0:", &capacity, &available);
-			if (result >= 0 && (job.source_size > UINT64_MAX - (uint64_t)unpacked - 8 * 1024 * 1024 ||
-				available < job.source_size + (uint64_t)unpacked + 8 * 1024 * 1024)) result = (int32_t)0x8001001c;
-		}
-		uint64_t value = 0;
-		FileProcessParam param = { &value, 64 * 1024 * 1024, OnProgress, IsCancelled };
-		// SceDownload makes its own durable copy. Keep the selected source path
-		// instead of copying/extracting the complete VPK inside File Manager.
-		if (result >= 0 && m_opSources.at(0).length() >= sizeof(job.source_path)) result = (int32_t)0x80010016;
-		if (result >= 0) {
-			strcpy(job.source_path, m_opSources.at(0).c_str());
-			result = prepareVpkMetadata(job.source_path, &param, job.titleid,
-				m_installCustomTitle.c_str(), &job.sfo_crc32);
-		}
-		if (result > 0 && !IsCancelled()) {
-			if ((m_opType == Op_SelfUpdate) != (!strcmp(job.titleid, FM_BG_APP_TITLEID))) result = (int32_t)0x80010016;
-			else result = sceIoRename(FM_PACKAGE_DIR, stage);
-			if (result >= 0) {
-				SfoInfo info = {};
-				char sfo[256]; snprintf(sfo, sizeof(sfo), "%s/sce_sys/param.sfo", stage);
-				result = readSfoInfo(sfo, &info);
-				strncpy(job.title, info.title, sizeof(job.title) - 1);
-				job.state = FM_QUEUE_QUEUED;
-				if (result >= 0) result = fm_queue_write(&job);
-			}
-			if (result >= 0) {
-				snprintf(filename, sizeof(filename), "fm-%08x.vpk", (unsigned)job.token);
-				snprintf(url, sizeof(url), "http://127.0.0.1:%d/%s", FM_QUEUE_PORT, filename);
-				snprintf(icon, sizeof(icon), "%s/sce_sys/icon0.png", stage);
-				result = fm_bgdl_register(url, job.title, icon, filename, &job.task_id);
-			}
-			if (result >= 0) result = fm_queue_write(&job);
-			if (result >= 0 && m_opType == Op_SelfUpdate) result = fmWriteUpdateReceipt(job.token, stage);
-			if (result >= 0) result = 1;
-		} else if (IsCancelled()) result = 0;
-		if (result <= 0) {
-			if (job.task_id >= 0) {
-				int cancelled = fm_bgdl_cancel(job.task_id);
-				BackgroundInstallLog("cancel-native-task", cancelled);
-				job.state = FM_QUEUE_ERROR; job.result = result; fm_queue_write(&job);
-				if (cancelled >= 0) removePath(root, NULL);
-			} else removePath(root, NULL);
-			removePath(FM_PACKAGE_DIR, NULL);
-		}
-		BackgroundInstallLog("register-native-task", result < 0 ? result : job.task_id);
-		QueueFinishOperation(result);
-		return;
-	}
+	if (m_opType == Op_InstallBackground || m_opType == Op_SelfUpdate) {
+        int result=QueueVpkBackground(m_opSources.at(0),m_installConfirmedTitleId.c_str(),m_installCustomTitle.c_str(),m_opType==Op_SelfUpdate);
+        QueueFinishOperation(result);return;
+    }
 
 	if (m_opType == Op_Install)
 	{
@@ -3543,7 +4368,7 @@ void BrowserMenu::RunOperation()
 		const char **sources = (const char **)malloc(sizeof(char *) * m_opSources.size());
 		if (!sources) { QueueFinishOperation((int32_t)0x8001000C); return; }
 		for (uint32_t i = 0; i < m_opSources.size(); ++i) sources[i] = m_opSources.at(i).c_str();
-		int32_t result = archiveCreateZip(m_opTargetDir.c_str(), sources, m_opSources.size(), &param);
+		int32_t result = archiveCreateFormat(m_opTargetDir.c_str(), sources, m_opSources.size(),m_archiveFormat,&param);
 		free(sources);
 		QueueFinishOperation(result);
 		return;
@@ -3582,7 +4407,26 @@ void BrowserMenu::RunOperation()
 		return;
 	}
 
-	// Copies and deletions report against a total measured up front.
+	// Deletion owns an immutable path snapshot, independent of live list rows.
+	if (m_opType == Op_Delete)
+	{
+		m_deleteCompleted.clear();
+        resetDeleteRecoveryPath();
+        m_operationSummary.clear();
+		uint64_t total=0,value=0; uint32_t folders=0,files=0;
+		for(uint32_t i=0;i<m_deletePending.size();++i)
+			getPathInfo(m_deletePending.at(i).c_str(),&total,&folders,&files,NULL);
+		FileProcessParam param={&value,(uint64_t)folders+files,OnProgress,IsCancelled};
+		const int result=fm::DrainDeleteQueue(m_deletePending,m_deleteCompleted,
+			[&](const paf::string &path){return removePath(path.c_str(),&param);},
+			[](){return IsCancelled();},
+			[](const paf::string &path){SceIoStat st={};return (uint32_t)sceIoGetstat(path.c_str(),&st)==SCE_ERROR_ERRNO_ENOENT;});
+        if(getDeleteRecoveryPath()[0])m_operationSummary=getDeleteRecoveryPath();
+		QueueFinishOperation(result);
+		return;
+	}
+
+	// Copies report against a total measured up front.
 	uint64_t total = 0;
 	uint32_t folders = 0, files = 0;
 	for (uint32_t i = 0; i < m_opSources.size() && m_opType != Op_Move; i++)
@@ -3593,7 +4437,7 @@ void BrowserMenu::RunOperation()
 	uint64_t value = 0;
 	FileProcessParam param;
 	param.value = &value;
-	param.max = m_opType == Op_Delete ? (uint64_t)(folders + files) : total + (uint64_t)folders * DIRECTORY_SIZE;
+	param.max = total + (uint64_t)folders * DIRECTORY_SIZE;
 	param.SetProgress = OnProgress;
 	param.cancelHandler = IsCancelled;
 
@@ -3602,11 +4446,6 @@ void BrowserMenu::RunOperation()
 	{
 		const char *src = m_opSources.at(i).c_str();
 
-		if (m_opType == Op_Delete)
-		{
-			result = removePath(src, &param);
-			continue;
-		}
 
 		const char *slash = strrchr(src, '/');
 		const char *colon = strrchr(src, ':');
@@ -3646,6 +4485,7 @@ void BrowserMenu::RunOperation()
 
 void BrowserMenu::QueueFinishOperation(int32_t result)
 {
+    fm_proto_log("operation-result",result);
 	// RunOperation executes on the job queue. PAF dialogs, ListView refreshes and
 	// page transitions must be completed on the UI thread; doing them on the
 	// worker left the browser invalid after LiveArea synchronization.
@@ -3666,7 +4506,11 @@ void BrowserMenu::FinishOperation(int32_t result)
 	m_pending = Pending_None;
 	const bool backgroundInstall = completedType == Op_InstallFolder;
 	if (!backgroundInstall) dialog::Close();
-	if (completedType == Op_SelfUpdate && result > 0)
+	if(completedType==Op_ThemeVpk && result>0){
+		m_operationRunning=false;m_opSources.clear();m_opSources.push_back(m_opTargetDir);
+		OpenVpkInstallInfo(NULL,-1,m_opTargetDir);return;
+	}
+	if ((completedType == Op_SelfUpdate || (completedType==Op_InstallQueue&&m_queueSelfUpdate)) && result > 0)
 	{
 		BackgroundInstallLog("exit-for-self-update", 0);
 		sceKernelExitProcess(0);
@@ -3696,17 +4540,18 @@ void BrowserMenu::FinishOperation(int32_t result)
 			Top()->archiveRoot->archiveOutputAdded = true;
 	}
 
-	if (result >= 0 && completedType == Op_Move)
+	if (result > 0 && (completedType == Op_Move || completedType == Op_Copy))
 	{
 		m_clipboard.clear();
+		m_clipboardIsMove = false;
 	}
 	if (result > 0 && (completedType == Op_Move || completedType == Op_Copy) && !m_undoTo.empty())
 		m_undoType = completedType == Op_Move ? Undo_Move : Undo_Copy;
 
-	if (result > 0 && completedType == Op_Delete)
+	if (completedType == Op_Delete)
 	{
-		for (uint32_t i = 0; i < m_opSources.size(); ++i)
-			shortcuts::RemovePath(m_opSources.at(i));
+		for (uint32_t i = 0; i < m_deleteCompleted.size(); ++i)
+			shortcuts::RemovePath(m_deleteCompleted.at(i));
 	}
 	if (result > 0 && completedType == Op_Move)
 	{
@@ -3715,7 +4560,21 @@ void BrowserMenu::FinishOperation(int32_t result)
 	}
 	if (result < 0)
 	{
-		dialog::OpenError(g_appPlugin, result);
+        if(completedType==Op_Delete&&!m_operationSummary.empty()){
+            paf::wstring message=g_appPlugin->GetString(msg_delete_recovery);
+            message+=L"\n";message+=ToWide(m_operationSummary);
+            dialog::OpenOk(g_appPlugin,g_appPlugin->GetString(msg_opt_delete),message.c_str());
+        }
+        else if(completedType==Op_ThemeVpk&&theme::IsCustomAsset(m_themeAsset)){
+            paf::wstring message=g_appPlugin->GetString(msg_custom_assets_invalid);
+            if(!m_operationSummary.empty()){message+=L"\n";message+=ToWide(m_operationSummary);}
+            dialog::OpenOk(g_appPlugin,g_appPlugin->GetString(msg_asset_custom),message.c_str());
+        }
+        else if(result==FM_INSTALL_SERVICE_OLD)new NoticeMenu(m_root,msg_install_button,msg_install_service_old,msg_ok,0,NULL,NULL);
+		else if ((completedType == Op_InstallBackground || completedType == Op_SelfUpdate || completedType==Op_ThemeVpk) &&
+			((uint32_t)result == 0x80010010u || (uint32_t)result == 0x8002d000u))
+			new NoticeMenu(m_root, msg_bg_install_title, msg_bg_restart_required, msg_ok, 0, NULL, NULL);
+		else dialog::OpenError(g_appPlugin, result);
 	}
 	else if (result > 0 && completedType == Op_InstallBackground)
 	{
@@ -3723,6 +4582,7 @@ void BrowserMenu::FinishOperation(int32_t result)
 		dialog::OpenOk(g_appPlugin, g_appPlugin->GetString(msg_bg_install_title),
 			g_appPlugin->GetString(msg_bg_install_queued));
 	}
+	else if(result>0&&completedType==Op_MergeCover){dialog::OpenOk(g_appPlugin,g_appPlugin->GetString(msg_merge_cover),ToWide(m_operationSummary).c_str());}
 	else if (result > 0 && completedType == Op_Sha1)
 	{
 		m_pending = Pending_Sha1;
@@ -3733,10 +4593,11 @@ void BrowserMenu::FinishOperation(int32_t result)
 	{
 		paf::string pattern;
 		common::Utf16ToUtf8(g_appPlugin->GetString(msg_install_queue_result), &pattern);
-		const unsigned incomplete = m_opSources.size() - m_queueInstalled - m_queueFailed;
+		const unsigned incomplete = m_opSources.size() - m_queueInstalled - m_queueFailed - m_queueSent;
 		paf::string summary = common::FormatString(pattern.c_str(), m_queueInstalled, m_queueFailed, incomplete);
-		summary += m_operationSummary;
-		dialog::OpenOk(g_appPlugin, g_appPlugin->GetString(msg_install_all), ToWide(summary).c_str());
+		if(m_queueSent){paf::string sent;common::Utf16ToUtf8(g_appPlugin->GetString(msg_install_queue_sent),&sent);summary+=common::FormatString("\n%s",common::FormatString(sent.c_str(),m_queueSent).c_str());}
+        summary += m_operationSummary;
+		dialog::OpenOk(g_appPlugin, g_appPlugin->GetString(msg_install_batch), ToWide(summary).c_str());
 	}
 	else if (result > 0 && (completedType == Op_Install || completedType == Op_InstallFolder))
 	{
@@ -3766,7 +4627,9 @@ void BrowserMenu::FinishOperation(int32_t result)
 				// As FMVita: start the new app and leave.
 				paf::string uri = common::FormatString("psgm:play?titleid=%s", menu->InstalledTitle().c_str());
 				sceAppMgrLaunchAppByUri(0xFFFFF, uri.c_str());
+#if !FM_NATIVE_PROFILE
 				sceKernelExitProcess(0);
+#endif
 			}
 		}, this, NULL, completedType == Op_Install ? m_installCustomTitle.c_str() : NULL);
 	}
@@ -3789,6 +4652,7 @@ void BrowserMenu::RunUndo()
 	int32_t result = 1;
 	for (int32_t i = (int32_t)m_undoTo.size() - 1; i >= 0 && result > 0; i--)
 	{
+		if(fm_queue_source_busy(m_undoTo.at(i).c_str())){result=(int)0x80010010;break;}
 		if (m_undoType == Undo_Copy)
 			result = removePath(m_undoTo.at(i).c_str(), NULL);
 		else
@@ -3826,6 +4690,7 @@ namespace {
 
 void BrowserMenu::StartFtp()
 {
+	if(g_appPlugin->PageRoot(page_ftp))return;
 	if (dialog::IsActive())
 	{
 		return;
@@ -3976,10 +4841,7 @@ void BrowserMenu::OnDialog(int32_t buttonCode)
 	{
 	case Pending_ConfirmInstall:
 		m_pending = Pending_None;
-		if (buttonCode == dialog::ButtonCode_Yes)
-		{
-			StartOperation(Op_Install);
-		}
+		if (buttonCode == dialog::ButtonCode_Yes) OnInstallAnswer(true);
 		break;
 
 	case Pending_ConfirmInstallQueue:
@@ -4052,4 +4914,21 @@ void BrowserMenu::OnDialog(int32_t buttonCode)
 		m_pending = Pending_None;
 		break;
 	}
+}
+
+void BrowserMenu::TrimVpkIcons(uint64_t maximum){
+    uint64_t bytes=0;
+    for(unsigned i=0;i<m_vpkIconCount;i++)if(m_vpkIcons[i].tex.get())
+        bytes+=(uint64_t)m_vpkIcons[i].tex->GetWidth()*m_vpkIcons[i].tex->GetHeight()*4;
+    while(bytes>maximum){
+        unsigned slot=m_vpkIconCount;uint64_t oldest=UINT64_MAX;
+        for(unsigned i=0;i<m_vpkIconCount;i++){
+            auto &icon=m_vpkIcons[i];
+            if(!icon.pending && icon.tex.get() && icon.lastUsed<oldest){slot=i;oldest=icon.lastUsed;}
+        }
+        if(slot==m_vpkIconCount)break;
+        auto &icon=m_vpkIcons[slot];
+        bytes-=(uint64_t)icon.tex->GetWidth()*icon.tex->GetHeight()*4;
+        icon.tex.clear();icon.key=0;icon.lastUsed=0;
+    }
 }
